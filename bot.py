@@ -3,9 +3,10 @@ import requests
 import hashlib
 from flask import Flask, request, jsonify
 
-if __name__ == "__main__":
-    
+app = Flask(__name__)
+
 BOT_TOKEN = os.environ["BOT_TOKEN"]
+
 CHANNEL_1_ID = int(os.environ["CHANNEL_1_ID"])
 
 DESTINATION_IDS = [
@@ -28,6 +29,7 @@ def home():
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
+
     secret = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token"
     )
@@ -36,6 +38,7 @@ def webhook():
         return jsonify({"ok": False}), 403
 
     data = request.get_json(silent=True) or {}
+
     message = data.get("channel_post")
 
     if not message:
@@ -59,6 +62,7 @@ def webhook():
                 },
                 timeout=30
             )
+
             print("Copy result:", response.text)
 
         except Exception as error:
@@ -67,7 +71,8 @@ def webhook():
     return jsonify({"ok": True})
 
 
-if name == "main":
+if __name__ == "__main__":
+
     render_url = os.environ.get("RENDER_EXTERNAL_URL")
 
     if render_url:
@@ -79,6 +84,7 @@ if name == "main":
             },
             timeout=30
         )
+
         print("Webhook setup:", response.text)
 
     app.run(
