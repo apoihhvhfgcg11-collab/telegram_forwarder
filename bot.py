@@ -1,16 +1,14 @@
 import os
-import requests
-import hashlib
 import re
+import hashlib
+import requests
+from urllib.parse import quote
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
-ADMIN_ID = int(os.environ["ADMIN_ID"])
-
 CHANNEL_1_ID = int(os.environ["CHANNEL_1_ID"])
-MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
 
 DESTINATION_IDS = [
     int(os.environ["CHANNEL_2_ID"]),
@@ -18,131 +16,412 @@ DESTINATION_IDS = [
     int(os.environ["CHANNEL_4_ID"])
 ]
 
+ADMIN_ID = int(os.environ["ADMIN_ID"])
+MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
+
 SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
-DB_URL = f"{SUPABASE_URL}/rest/v1/movie_files"
-
-DB_HEADERS = {
-    "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}",
-    "Content-Type": "application/json"
-}
 
 WEBHOOK_SECRET = hashlib.sha256(
     BOT_TOKEN.encode()
 ).hexdigest()
 
-BOT_USERS = set()
+HEADERS = {
+    "apikey": SUPABASE_KEY,
+    "Authorization": f"Bearer {SUPABASE_KEY}",
+    "Content-Type": "application/json"
+}
 
 
-def movie_name_clean(name):
-    name = (name or "").strip().splitlines()[0].strip()
+# --------------------------------
+# MOVIE NAME NORMALIZATION
+# --------------------------------
 
+def clean_name(name):
+    name = str(name or "").split("\n")[0].strip()
     name = re.sub(
-        r"\.(mkv|mp4|avi|mov|webm|m4v|wmv)$",
+        r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
         name,
         flags=re.IGNORECASE
     )
+    name = re.sub(r"[_\-]+", " ", name)
+    name = re.sub(r"\s+", " ", name)
+    return name.strip()
 
-    return " ".join(name.lower().split())
+
+# Kannada to English transliteration
+KANNADA = {
+    "ಅ":"a", "ಆ":"aa", "ಇ":"i", "ಈ":"ii",
+    "ಉ":"u", "ಊ":"uu", "ಋ":"ru", "ಎ":"e",
+    "ಏ":"ee", "ಐ":"ai", "ಒ":"o", "ಓ":"oo",
+    "ಔ":"au",
+
+    "ಕ":"k", "ಖ":"kh", "ಗ":"g", "ಘ":"gh", "ಙ":"ng",
+    "ಚ":"ch", "ಛ":"chh", "ಜ":"j", "ಝ":"jh", "ಞ":"ny",
+    "ಟ":"t", "ಠ":"th", "ಡ":"d", "ಢ":"dh", "ಣ":"n",
+    "ತ":"t", "ಥ":"th", "ದ":"d", "ಧ":"dh", "ನ":"n",
+    "ಪ":"p", "ಫ":"ph", "ಬ":"b", "ಭ":"bh", "ಮ":"m",
+    "ಯ":"y", "ರ":"r", "ಲ":"l", "ವ":"v",
+    "ಶ":"sh", "ಷ":"sh", "ಸ":"s", "ಹ":"h", "ಳ":"l",
+    "ೞ":"zh",
+
+    "ಾ":"aa", "ಿ":"i", "ೀ":"ii", "ು":"u", "ೂ":"uu",
+    "ೃ":"ru", "ೆ":"e", "ೇ":"ee", "ೈ":"ai",
+    "ೊ":"o", "ೋ":"oo", "ೌ":"au",
+    "ಂ":"m", "ಃ":"h"
+}
+
+
+def transliterate(text):
+    result = []
+    i = 0
+
+    while i < len(text):
+        ch = text[i]
+
+        if ch in KANNADA:
+            value = KANNADA[ch]
+
+            # Consonant with vowel sign or virama
+            if ch in "ಕಖಗಘಙಚಛಜಝಞಟಠಡಢಣತಥದಧನಪಫಬಭಮಯರಲವಶಷಸಹಳೞ":
+                if i + 1 < len(text):
+                    nxt = text[i + 1]
+
+                    if nxt == "್":
+                        result.append(value)
+                        i += 2
+                        continue
+
+                    if nxt in KANNADA and nxt in "ಾಿೀುೂೃೆೇೈೊೋೌ":
+                        result.append(value + KANNADA[nxt])
+                        i += 2
+                        continue
+
+                result.append(value + "a")
+            else:
+                result.append(value)
+
+        elif ch == "್":
+            pass
+        else:
+            result.append(ch)
+
+        i += 1
+
+    return "".join(result)
+
+
+def normalize_for_match(name):
+    name = clean_name(name).lower()
+    name = transliterate(name)
+    name = re.sub(r"[^a-z0-9]", "", name)
+
+    # Kannada long vowels and English spellings
+    name = re.sub(r"([aeiou])\1+", r"\1", name)
+
+    return name
+
+
+def names_match(first, second):
+    a = clean_name(first).lower()
+    b = clean_name(second).lower()
+
+    if not a or not b:
+        return False
+
+    if a == b:
+        return True
+
+    return normalize_for_match(a) == normalize_for_match(b)
+
+
+# --------------------------------
+# TELEGRAM HELPERS
+# --------------------------------
+
+def telegram(method, payload):
+    try:
+        response = requests.post(
+            f"{API}/{method}",
+            json=payload,
+            timeout=60
+        )
+        print(method, response.text)
+        return response.json()
+    except Exception as error:
+        print("Telegram error:", error)
+        return {"ok": False}
+
+
+def admin_message(text):
+    telegram("sendMessage", {
+        "chat_id": ADMIN_ID,
+        "text": text
+    })
+
+
+# --------------------------------
+# SUPABASE MOVIE DATABASE
+# --------------------------------
+
+def get_movies():
+    try:
+        response = requests.get(
+            f"{SUPABASE_URL}/rest/v1/movie_files",
+            headers=HEADERS,
+            params={
+                "select": "id,movie_name,file_id,file_type",
+                "limit": "10000"
+            },
+            timeout=30
+        )
+
+        if response.status_code != 200:
+            print("Supabase read error:", response.text)
+            return []
+
+        return response.json()
+
+    except Exception as error:
+        print("Supabase error:", error)
+        return []
 
 
 def save_movie(movie_name, file_id, file_type):
-    try:
-        result = requests.get(
-            DB_URL,
-            headers=DB_HEADERS,
-            params={
-                "movie_name": f"eq.{movie_name}",
-                "select": "id",
-                "limit": "1"
-            },
-            timeout=30
-        )
+    movie_name = clean_name(movie_name)
 
-        result.raise_for_status()
-        rows = result.json()
+    if not movie_name:
+        return False
 
-        payload = {
+    movies = get_movies()
+
+    for movie in movies:
+        if names_match(movie.get("movie_name"), movie_name):
+            response = requests.patch(
+                f"{SUPABASE_URL}/rest/v1/movie_files",
+                headers=HEADERS,
+                params={"id": f"eq.{movie['id']}"},
+                json={
+                    "movie_name": movie_name,
+                    "file_id": file_id,
+                    "file_type": file_type
+                },
+                timeout=30
+            )
+
+            print("Movie updated:", response.text)
+            return response.status_code in (200, 204)
+
+    response = requests.post(
+        f"{SUPABASE_URL}/rest/v1/movie_files",
+        headers=HEADERS,
+        json={
             "movie_name": movie_name,
             "file_id": file_id,
             "file_type": file_type
-        }
+        },
+        timeout=30
+    )
 
-        if rows:
-            requests.patch(
-                DB_URL,
-                headers=DB_HEADERS,
-                params={"id": f"eq.{rows[0]['id']}"},
-                json=payload,
-                timeout=30
-            ).raise_for_status()
-        else:
-            requests.post(
-                DB_URL,
-                headers=DB_HEADERS,
-                json=payload,
-                timeout=30
-            ).raise_for_status()
-
-        print("Movie saved:", movie_name)
-
-    except Exception as error:
-        print("Supabase save error:", error)
+    print("Movie saved:", response.text)
+    return response.status_code in (200, 201)
 
 
-def get_movie(movie_name):
-    try:
-        response = requests.get(
-            DB_URL,
-            headers=DB_HEADERS,
-            params={
-                "movie_name": f"eq.{movie_name}",
-                "select": "movie_name,file_id,file_type",
-                "limit": "1"
-            },
-            timeout=30
+def find_movie(title):
+    movies = get_movies()
+
+    for movie in movies:
+        if names_match(title, movie.get("movie_name")):
+            return movie
+
+    return None
+
+
+# --------------------------------
+# DOWNLOAD BUTTONS
+# --------------------------------
+
+def movie_buttons():
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "🔻400MB Download",
+                    "callback_data": "download_movie"
+                }
+            ],
+            [
+                {
+                    "text": "🔻700MB Download",
+                    "callback_data": "download_movie"
+                }
+            ],
+            [
+                {
+                    "text": "🔻1.2GB 720P Download",
+                    "callback_data": "download_movie"
+                }
+            ],
+            [
+                {
+                    "text": "🔻2.5GB 1080P Download",
+                    "callback_data": "download_movie"
+                }
+            ]
+        ]
+    }
+
+
+# --------------------------------
+# ADMIN POSTER TO CHANNEL 1
+# --------------------------------
+
+def publish_poster(message):
+    user = message.get("from", {})
+
+    if user.get("id") != ADMIN_ID:
+        return
+
+    photos = message.get("photo", [])
+    caption = message.get("caption", "").strip()
+
+    if not photos:
+        return
+
+    if not caption:
+        admin_message(
+            "❌ ಫೋಟೋ ಜೊತೆಗೆ Movie ಹೆಸರನ್ನು Caption ನಲ್ಲಿ ಹಾಕಿ ಕಳುಹಿಸಿ."
+        )
+        return
+
+    movie_name = clean_name(caption)
+
+    result = telegram("sendPhoto", {
+        "chat_id": CHANNEL_1_ID,
+        "photo": photos[-1]["file_id"],
+        "caption": caption,
+        "reply_markup": movie_buttons()
+    })
+
+    if result.get("ok"):
+        admin_message(
+            "✅ Movie ಪೋಸ್ಟ್ Channel 1 ಗೆ ಯಶಸ್ವಿಯಾಗಿ ಕಳುಹಿಸಲಾಗಿದೆ!\n"
+            f"Movie: {movie_name}"
+        )
+    else:
+        admin_message(
+            "❌ Channel 1 ಗೆ ಪೋಸ್ಟ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
+            + str(result)
         )
 
-        response.raise_for_status()
-        rows = response.json()
 
-        return rows[0] if rows else None
+# --------------------------------
+# PRIVATE MOVIE CHANNEL FILE INDEX
+# --------------------------------
 
-    except Exception as error:
-        print("Movie search error:", error)
-        return None
+def index_movie_file(message):
+    document = message.get("document")
+    video = message.get("video")
 
+    if document:
+        file_id = document.get("file_id")
+        file_name = document.get("file_name", "")
+        file_type = "document"
 
-def send_message(chat_id, text):
-    return requests.post(
-        f"{API}/sendMessage",
-        json={
-            "chat_id": chat_id,
-            "text": text
-        },
-        timeout=30
+    elif video:
+        file_id = video.get("file_id")
+        file_name = video.get("file_name", "")
+        file_type = "video"
+
+    else:
+        return
+
+    if not file_name:
+        file_name = message.get("caption", "")
+
+    movie_name = clean_name(file_name)
+
+    if not movie_name:
+        print("Movie filename missing")
+        return
+
+    success = save_movie(movie_name, file_id, file_type)
+
+    print(
+        "Movie indexed:",
+        movie_name,
+        success
     )
 
 
-def answer_callback(callback_id, text, show_alert=False):
-    requests.post(
-        f"{API}/answerCallbackQuery",
-        json={
+# --------------------------------
+# BUTTON CLICK - SEND MOVIE
+# --------------------------------
+
+def handle_download(callback):
+    callback_id = callback.get("id")
+    user_id = callback.get("from", {}).get("id")
+
+    message = callback.get("message", {})
+    caption = message.get("caption", "").strip()
+
+    if not caption:
+        telegram("answerCallbackQuery", {
             "callback_query_id": callback_id,
-            "text": text,
-            "show_alert": show_alert
-        },
-        timeout=30
+            "text": "Movie ಹೆಸರು ಸಿಗಲಿಲ್ಲ.",
+            "show_alert": True
+        })
+        return
+
+    movie_name = clean_name(caption)
+
+    movie = find_movie(movie_name)
+
+    if not movie:
+        telegram("answerCallbackQuery", {
+            "callback_query_id": callback_id,
+            "text": "ಈ Movie ಫೈಲ್ Private Channel ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.",
+            "show_alert": True
+        })
+        return
+
+    telegram("answerCallbackQuery", {
+        "callback_query_id": callback_id,
+        "text": "ಫೈಲ್ ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ..."
+    })
+
+    method = (
+        "sendVideo"
+        if movie.get("file_type") == "video"
+        else "sendDocument"
     )
 
+    result = telegram(method, {
+        "chat_id": user_id,
+        method.replace("send", "").lower(): movie["file_id"]
+    })
+
+    if not result.get("ok"):
+        print("Delivery failed:", result)
+
+        if "chat not found" in str(result).lower():
+            telegram("answerCallbackQuery", {
+                "callback_query_id": callback_id,
+                "text": "ಮೊದಲು ಬಾಟ್‌ಗೆ /start ಮಾಡಿ.",
+                "show_alert": True
+            })
+
+
+# --------------------------------
+# WEBHOOK
+# --------------------------------
 
 @app.route("/", methods=["GET"])
 def home():
-    return "Telegram Forwarder is Running!"
+    return "Telegram Movie Bot is Running!"
 
 
 @app.route("/webhook", methods=["POST"])
@@ -157,212 +436,68 @@ def webhook():
 
     data = request.get_json(silent=True) or {}
 
-    # START AND STATS
-    message = data.get("message")
-
-    if message:
-        text = message.get("text", "")
-        chat = message.get("chat", {})
-        chat_id = chat.get("id")
-        user = message.get("from", {})
-
-        command = text.split()[0].split("@")[0] if text else ""
-
-        if command == "/start":
-            if chat.get("type") == "private":
-                BOT_USERS.add(user.get("id"))
-
-            send_message(chat_id, "Welcome")
-            return jsonify({"ok": True})
-
-        if command == "/stats":
-            if user.get("id") == ADMIN_ID:
-                send_message(
-                    chat_id,
-                    f"📊 BOT STATISTICS\n\n👥 Total Users: {len(BOT_USERS)}"
-                )
-
-            return jsonify({"ok": True})
-
-    # DOWNLOAD BUTTON CLICK
+    # BUTTON CLICK
     callback = data.get("callback_query")
 
     if callback:
-        callback_id = callback.get("id")
-        callback_data = callback.get("data")
-        user_id = callback.get("from", {}).get("id")
-        callback_message = callback.get("message", {})
+        if callback.get("data") == "download_movie":
+            handle_download(callback)
 
-        if callback_data == "movie_download":
+        return jsonify({"ok": True})
 
-            title = (
-                callback_message.get("caption")
-                or callback_message.get("text")
-                or ""
-            )
+    # PRIVATE MESSAGE
+    message = data.get("message")
 
-            movie_name = movie_name_clean(title)
-            movie = get_movie(movie_name)
+    if message:
+        user_id = message.get("from", {}).get("id")
+        chat_type = message.get("chat", {}).get("type")
+        text = message.get("text", "")
 
-            if not movie:
-                answer_callback(
-                    callback_id,
-                    "ಈ Movie ಫೈಲ್ Private Channel ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.",
-                    True
-                )
+        if text.startswith("/start"):
+            telegram("sendMessage", {
+                "chat_id": message["chat"]["id"],
+                "text": "Welcome! Movie Download Bot is Ready."
+            })
+            return jsonify({"ok": True})
+
+        # Admin poster
+        if user_id == ADMIN_ID and chat_type == "private":
+            if message.get("photo"):
+                publish_poster(message)
                 return jsonify({"ok": True})
-
-            file_type = movie["file_type"]
-
-            methods = {
-                "document": "sendDocument",
-                "video": "sendVideo",
-                "audio": "sendAudio",
-                "animation": "sendAnimation"
-            }
-
-            method = methods.get(file_type, "sendDocument")
-
-            response = requests.post(
-                f"{API}/{method}",
-                json={
-                    "chat_id": user_id,
-                    file_type: movie["file_id"]
-                },
-                timeout=60
-            )
-
-            result = response.json()
-
-            if result.get("ok"):
-                answer_callback(
-                    callback_id,
-                    "ಫೈಲ್ ಕಳುಹಿಸಲಾಗಿದೆ 👍"
-                )
-            else:
-                print("File send error:", result)
-                answer_callback(
-                    callback_id,
-                    "ಮೊದಲು ಬಾಟ್‌ಗೆ /start ಕಳುಹಿಸಿ. ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-                    True
-                )
 
         return jsonify({"ok": True})
 
     # CHANNEL POSTS
-    message = data.get("channel_post")
+    channel_post = data.get("channel_post")
 
-    if not message:
-        return jsonify({"ok": True})
+    if channel_post:
+        source_id = channel_post.get("chat", {}).get("id")
 
-    source_id = message.get("chat", {}).get("id")
+        # Private movie channel - save files
+        if source_id == MOVIE_CHANNEL_ID:
+            index_movie_file(channel_post)
+            return jsonify({"ok": True})
 
-    # SAVE FILES FROM PRIVATE MOVIE CHANNEL
-    if source_id == MOVIE_CHANNEL_ID:
+        # Channel 1 - copy to destination channels
+        if source_id == CHANNEL_1_ID:
+            message_id = channel_post.get("message_id")
 
-        file_type = None
-        file_info = None
-
-        for kind in ["document", "video", "audio", "animation"]:
-            if message.get(kind):
-                file_type = kind
-                file_info = message[kind]
-                break
-
-        if file_info:
-            file_name = (
-                file_info.get("file_name")
-                or message.get("caption")
-                or ""
-            )
-
-            movie_name = movie_name_clean(file_name)
-            file_id = file_info.get("file_id")
-
-            if movie_name and file_id:
-                save_movie(
-                    movie_name,
-                    file_id,
-                    file_type
-                )
-
-        return jsonify({"ok": True})
-
-    # SOURCE CHANNEL POST
-    if source_id != CHANNEL_1_ID:
-        return jsonify({"ok": True})
-
-    title = (
-        message.get("caption")
-        or message.get("text")
-        or ""
-    )
-
-    if title.strip():
-
-        keyboard = {
-            "inline_keyboard": [
-                [
-                    {
-                        "text": "🔻 400MB Download",
-                        "callback_data": "movie_download"
-                    }
-                ],
-                [
-                    {
-                        "text": "🔻 700MB Download",
-                        "callback_data": "movie_download"
-                    }
-                ],
-                [
-                    {
-                        "text": "🔻 1.2GB 720P Download",
-                        "callback_data": "movie_download"
-                    }
-                ],
-                [
-                    {
-                        "text": "🔻 2.5GB 1080P Download",
-                        "callback_data": "movie_download"
-                    }
-                ]
-            ]
-        }
-
-        response = requests.post(
-            f"{API}/editMessageReplyMarkup",
-            json={
-                "chat_id": CHANNEL_1_ID,
-                "message_id": message.get("message_id"),
-                "reply_markup": keyboard
-            },
-            timeout=30
-        )
-
-        print("Button result:", response.text)
-
-    # EXISTING DESTINATION FORWARDING
-    message_id = message.get("message_id")
-
-    for destination in DESTINATION_IDS:
-        try:
-            response = requests.post(
-                f"{API}/copyMessage",
-                json={
+            for destination in DESTINATION_IDS:
+                telegram("copyMessage", {
                     "chat_id": destination,
                     "from_chat_id": CHANNEL_1_ID,
                     "message_id": message_id
-                },
-                timeout=30
-            )
+                })
 
-            print("Copy result:", response.text)
-
-        except Exception as error:
-            print("Copy error:", error)
+            return jsonify({"ok": True})
 
     return jsonify({"ok": True})
 
+
+# --------------------------------
+# START SERVER AND SET WEBHOOK
+# --------------------------------
 
 if __name__ == "__main__":
 
