@@ -6,6 +6,7 @@ from flask import Flask, request, jsonify
 app = Flask(__name__)
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
+ADMIN_ID = int(os.environ["ADMIN_ID"])
 
 CHANNEL_1_ID = int(os.environ["CHANNEL_1_ID"])
 
@@ -20,6 +21,9 @@ API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 WEBHOOK_SECRET = hashlib.sha256(
     BOT_TOKEN.encode()
 ).hexdigest()
+
+# USER COUNT
+BOT_USERS = set()
 
 
 @app.route("/", methods=["GET"])
@@ -39,20 +43,45 @@ def webhook():
 
     data = request.get_json(silent=True) or {}
 
-    # START COMMAND - WELCOME MESSAGE
+    # START COMMAND AND USER COUNT
     message = data.get("message")
 
     if message:
         text = message.get("text", "")
+        chat = message.get("chat", {})
+        chat_id = chat.get("id")
+        user = message.get("from", {})
 
-        if text.startswith("/start"):
-            chat_id = message.get("chat", {}).get("id")
+        if text.startswith("/start") and chat.get("type") == "private":
+            user_id = user.get("id")
+
+            if user_id:
+                BOT_USERS.add(user_id)
 
             requests.post(
                 f"{API}/sendMessage",
                 json={
                     "chat_id": chat_id,
                     "text": "Welcome"
+                },
+                timeout=30
+            )
+
+            return jsonify({"ok": True})
+
+        # ADMIN STATS COMMAND
+        if text.startswith("/stats"):
+            if user.get("id") != ADMIN_ID:
+                return jsonify({"ok": True})
+
+            requests.post(
+                f"{API}/sendMessage",
+                json={
+                    "chat_id": chat_id,
+                    "text": (
+                        "📊 BOT STATISTICS\n\n"
+                        f"👥 Total Users: {len(BOT_USERS)}"
+                    )
                 },
                 timeout=30
             )
