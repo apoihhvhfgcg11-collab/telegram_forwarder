@@ -1,74 +1,85 @@
-
 import os
-import telebot
-from flask import Flask, request
+import requests
+import hashlib
+from flask import Flask, request, jsonify
 
-# Telegram Bot Token
-TOKEN = os.environ.get("BOT_TOKEN")
+app = Flask(name)
 
-if not TOKEN:
-    raise ValueError("BOT_TOKEN is missing") 
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHANNEL_1_ID = int(os.environ["CHANNEL_1_ID"])
 
-bot = telebot.TeleBot(TOKEN)
-app = Flask(__name__)
+DESTINATION_IDS = [
+    int(os.environ["CHANNEL_2_ID"]),
+    int(os.environ["CHANNEL_3_ID"]),
+    int(os.environ["CHANNEL_4_ID"])
+]
 
-# Health check
+API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+WEBHOOK_SECRET = hashlib.sha256(
+    BOT_TOKEN.encode()
+).hexdigest()
+
+
 @app.route("/", methods=["GET"])
 def home():
-    return "Movie Bot is Running!"
+    return "Telegram Forwarder is Running!"
 
-# Telegram webhook
-@app.route("/" + TOKEN, methods=["POST"])
+
+@app.route("/webhook", methods=["POST"])
 def webhook():
-    if request.headers.get("content-type") == "application/json":
-        json_data = request.get_json()
-        update = telebot.types.Update.de_json(json_data)
-        bot.process_new_updates([update])
-        return "OK", 200
-    return "Invalid request", 403
-
-# Start command
-@bot.message_handler(commands=["start"])
-def start(message):
-    bot.reply_to(
-        message,
-        "🎬 Welcome to Movie Search Bot!\n\n"
-        "ಸಿನಿಮಾ ಹೆಸರು ಕಳುಹಿಸಿ."
+    secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token"
     )
 
-# Movie command
-@bot.message_handler(commands=["movie"])
-def movie_command(message):
-    bot.reply_to(
-        message,
-        "🎬 ಸಿನಿಮಾ ಹೆಸರು ಕಳುಹಿಸಿ."
+    if secret != WEBHOOK_SECRET:
+        return jsonify({"ok": False}), 403
+
+    data = request.get_json(silent=True) or {}
+    message = data.get("channel_post")
+
+    if not message:
+        return jsonify({"ok": True})
+
+    source_id = message.get("chat", {}).get("id")
+
+    if source_id != CHANNEL_1_ID:
+        return jsonify({"ok": True})
+
+    message_id = message.get("message_id")
+
+    for destination in DESTINATION_IDS:
+        try:
+            response = requests.post(
+                f"{API}/copyMessage",
+                json={
+                    "chat_id": destination,
+                    "from_chat_id": CHANNEL_1_ID,
+                    "message_id": message_id
+                },
+                timeout=30
+            )
+            print(response.text)
+        except Exception as error:
+            print("Copy error:", error)
+
+    return jsonify({"ok": True})
+
+
+if name == "main":
+    render_url = os.environ.get("RENDER_EXTERNAL_URL")
+
+    if render_url:
+        requests.post(
+            f"{API}/setWebhook",
+            json={
+                "url": render_url.rstrip("/") + "/webhook",
+                "secret_token": WEBHOOK_SECRET
+            },
+            timeout=30
+        )
+
+    app.run(
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 10000))
     )
-
-# Reply to normal movie names
-@bot.message_handler(
-    content_types=["text"],
-    func=lambda message: not message.text.startswith("/")
-)
-def movie_search(message):
-    movie_name = message.text.strip()
-
-    if movie_name:
-        bot.reply_to(
-            message,
-            f"🎬 Movie Name: {movie_name}\n\n"
-            "🔎 ಸಿನಿಮಾ ಹುಡುಕಲಾಗುತ್ತಿದೆ...\n"
-            "ಲಭ್ಯವಾದರೆ ಅಪ್ಡೇಟ್ ಮಾಡುತ್ತೇವೆ."
-        )
-
-# Set webhook
-if __name__ == "__main__":
-    webhook_url = os.environ.get("RENDER_EXTERNAL_URL")
-
-    if webhook_url:
-        bot.remove_webhook()
-        bot.set_webhook(
-            url=webhook_url.rstrip("/") + "/" + TOKEN
-        )
-
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
