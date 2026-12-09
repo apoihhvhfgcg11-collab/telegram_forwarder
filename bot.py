@@ -39,6 +39,26 @@ def webhook():
 
     data = request.get_json(silent=True) or {}
 
+    # START COMMAND - WELCOME MESSAGE
+    message = data.get("message")
+
+    if message:
+        text = message.get("text", "")
+
+        if text.startswith("/start"):
+            chat_id = message.get("chat", {}).get("id")
+
+            requests.post(
+                f"{API}/sendMessage",
+                json={
+                    "chat_id": chat_id,
+                    "text": "Welcome"
+                },
+                timeout=30
+            )
+
+            return jsonify({"ok": True})
+
     message = data.get("channel_post")
 
     if not message:
