@@ -3,7 +3,7 @@ import requests
 import hashlib
 from flask import Flask, request, jsonify
 
-app = Flask(name)
+app = Flask("main")
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_1_ID = int(os.environ["CHANNEL_1_ID"])
