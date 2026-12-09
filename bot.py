@@ -7,7 +7,7 @@ from flask import Flask, request
 TOKEN = os.environ.get("BOT_TOKEN")
 
 if not TOKEN:
-    raise ValueError("BOT_TOKEN is missing")
+    raise ValueError("BOT_TOKEN is missing") 
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
