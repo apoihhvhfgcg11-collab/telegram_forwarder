@@ -59,7 +59,8 @@ def webhook():
                 },
                 timeout=30
             )
-            print(response.text)
+            print("Copy result:", response.text)
+
         except Exception as error:
             print("Copy error:", error)
 
@@ -70,7 +71,7 @@ if name == "main":
     render_url = os.environ.get("RENDER_EXTERNAL_URL")
 
     if render_url:
-        requests.post(
+        response = requests.post(
             f"{API}/setWebhook",
             json={
                 "url": render_url.rstrip("/") + "/webhook",
@@ -78,6 +79,7 @@ if name == "main":
             },
             timeout=30
         )
+        print("Webhook setup:", response.text)
 
     app.run(
         host="0.0.0.0",
