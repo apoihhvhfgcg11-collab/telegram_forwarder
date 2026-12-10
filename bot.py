@@ -4,6 +4,7 @@ import time
 import hashlib
 import threading
 import requests
+import unicodedata
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
@@ -45,7 +46,7 @@ BOT_USERNAME = os.environ.get(
     "BOT_USERNAME", "im_love_bot_bot"
 ).replace("@", "").strip()
 
-CHANNEL_INVITE_LINK = "https://t.me/+EB30IZBLq6BiYWVl"
+CHANNEL_INVITE_LINK = "https://t.me/+ymy9RyzlM6sxNDE1"
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
@@ -140,14 +141,17 @@ SIGNS = {
 def clean_name(name):
     name = str(name or "").strip()
     name = name.split("\n")[0].strip()
+
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
         name,
         flags=re.IGNORECASE
     )
+
     name = re.sub(r"[_\-]+", " ", name)
     name = re.sub(r"\s+", " ", name)
+
     return name.strip()
 
 
@@ -190,10 +194,19 @@ def transliterate(text):
 
 
 def normalize(name):
+    name = str(name or "")
+
+    # Kannada Unicode characters normalization
+    name = unicodedata.normalize("NFC", name)
+
     name = clean_name(name).lower()
     name = transliterate(name)
+
     name = re.sub(r"[^a-z0-9]", "", name)
+
+    # Repeated vowels normalize
     name = re.sub(r"([aeiou])\1+", r"\1", name)
+
     return name
 
 
@@ -204,13 +217,56 @@ def names_match(typed_name, file_name):
     if not a or not b:
         return False
 
+    # Exact match
     if a == b:
         return True
 
+    # Match movie title inside full filename
     if len(a) >= 4 and (a in b or b in a):
         return True
 
     return False
+
+
+# --------------------------------
+# POSTER TITLE EXTRACTOR
+# --------------------------------
+
+def extract_poster_title(caption):
+    caption = str(caption or "").strip()
+
+    # Find Title line in poster caption.
+    # Example: 🎬 Title : ಮಂದಾಡಿ
+    title_match = re.search(
+        r"(?im)^\s*(?:🎬\s*)?Title\s*[:：\-]\s*(.*?)\s*$",
+        caption
+    )
+
+    if title_match:
+        title = title_match.group(1).strip()
+        print("POSTER TITLE EXTRACTED:", title)
+        return clean_name(title)
+
+    # If there is no Title label, use the first line.
+    first_line = caption.split("\n")[0].strip()
+
+    first_line = re.sub(
+        r"^\s*🎬\s*",
+        "",
+        first_line
+    )
+
+    first_line = re.sub(
+        r"(?i)^\s*Title\s*[:：\-]\s*",
+        "",
+        first_line
+    )
+
+    title = clean_name(first_line)
+
+    print("POSTER TITLE FALLBACK:", title)
+
+    return title
 
 
 # --------------------------------
@@ -238,6 +294,7 @@ def telegram(method, payload):
             "RESULT:",
             result
         )
+
         return result
 
     except Exception as error:
@@ -537,6 +594,7 @@ def find_movie(typed_name):
     ]
 
     if len(matches) == 1:
+        print("MOVIE MATCH FOUND:", typed_name, matches[0].get("movie_name"))
         return matches[0]
 
     if len(matches) > 1:
@@ -744,11 +802,25 @@ def publish_poster(message):
         send_admin("❌ ಫೋಟೋ ಜೊತೆಗೆ Movie ಹೆಸರನ್ನು Caption ನಲ್ಲಿ ಹಾಕಿ ಕಳುಹಿಸಿ.")
         return
 
-    movie = find_movie(clean_name(caption))
+    # Extract only the Movie Title from the full poster caption.
+    # Example:
+    # 🎬 Title : ಮಂದಾಡಿ
+    # 🗓 Year : 2003
+    # 🗜 Quality : #HDRip
+    # 🎙 Language : Kannada
+
+    poster_movie_name = extract_poster_title(caption)
+
+    print("POSTER SEARCH TITLE:", poster_movie_name)
+    print("POSTER SEARCH NORMALIZED:", normalize(poster_movie_name))
+
+    movie = find_movie(poster_movie_name)
 
     if not movie:
         send_admin(
             "❌ ಈ Movie ಫೈಲ್ Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n\n"
+            f"ಹುಡುಕಿದ Movie ಹೆಸರು: {poster_movie_name}\n"
+            f"Normalized Name: {normalize(poster_movie_name)}\n\n"
             "ಮೊದಲು Movie ಫೈಲ್ ಅನ್ನು Private Movie Channel ಗೆ ಹಾಕಿ.\n"
             "ಫೈಲ್ Index ಆದ ನಂತರ Poster ಕಳುಹಿಸಿ."
         )
@@ -767,7 +839,11 @@ def publish_poster(message):
     })
 
     if result.get("ok"):
-        send_admin("✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n" + clean_name(caption))
+        send_admin(
+            "✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n"
+            f"Poster Title: {poster_movie_name}\n"
+            f"Database Movie: {movie.get('movie_name')}"
+        )
     else:
         send_admin("❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n" + str(result))
 
