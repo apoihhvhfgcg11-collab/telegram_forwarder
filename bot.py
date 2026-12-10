@@ -37,7 +37,11 @@ if (
 ):
     SUPABASE_URL = raw_supabase_url
 else:
-    print("WARNING: Invalid SUPABASE_URL. Using configured project URL.")
+    print(
+        "WARNING: Invalid SUPABASE_URL. "
+        "Using configured project URL:",
+        DEFAULT_SUPABASE_URL
+    )
     SUPABASE_URL = DEFAULT_SUPABASE_URL
 
 SUPABASE_KEY = os.environ[
@@ -63,6 +67,11 @@ HEADERS = {
 
 if not SUPABASE_KEY.startswith("sb_secret_"):
     HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
+
+print("Bot starting...")
+print("Movie Channel ID:", MOVIE_CHANNEL_ID)
+print("Poster Channel ID:", POSTER_CHANNEL_ID)
+print("Supabase URL:", SUPABASE_URL)
 
 
 # --------------------------------
@@ -188,13 +197,27 @@ def telegram(method, payload):
             timeout=60
         )
 
-        result = response.json()
-        print(method, result)
+        try:
+            result = response.json()
+        except Exception:
+            result = {
+                "ok": False,
+                "description": response.text
+            }
+
+        print(
+            "TELEGRAM API:",
+            method,
+            "STATUS:",
+            response.status_code,
+            "RESULT:",
+            result
+        )
 
         return result
 
     except Exception as error:
-        print("Telegram error:", error)
+        print("TELEGRAM REQUEST ERROR:", method, str(error))
 
         return {
             "ok": False,
@@ -226,13 +249,17 @@ def get_movies():
         )
 
         if response.status_code != 200:
-            print("Supabase GET error:", response.status_code, response.text)
+            print(
+                "SUPABASE MOVIES GET ERROR:",
+                response.status_code,
+                response.text
+            )
             return None
 
         return response.json()
 
     except Exception as error:
-        print("Supabase error:", error)
+        print("SUPABASE MOVIES ERROR:", error)
         return None
 
 
@@ -250,14 +277,18 @@ def get_movie_by_id(movie_id):
         )
 
         if response.status_code != 200:
-            print("Movie lookup error:", response.text)
+            print(
+                "MOVIE LOOKUP ERROR:",
+                response.status_code,
+                response.text
+            )
             return None
 
         movies = response.json()
         return movies[0] if movies else None
 
     except Exception as error:
-        print("Movie ID error:", error)
+        print("MOVIE ID ERROR:", error)
         return None
 
 
@@ -270,7 +301,7 @@ def save_movie(movie_name, file_id, file_type):
     movies = get_movies()
 
     if movies is None:
-        print("Database lookup failed.")
+        print("DATABASE LOOKUP FAILED.")
         return False
 
     for movie in movies:
@@ -288,11 +319,16 @@ def save_movie(movie_name, file_id, file_type):
                     timeout=30
                 )
 
-                print("Movie updated:", response.status_code, response.text)
+                print(
+                    "MOVIE UPDATED:",
+                    response.status_code,
+                    response.text
+                )
+
                 return response.status_code in (200, 204)
 
             except Exception as error:
-                print("Movie update error:", error)
+                print("MOVIE UPDATE ERROR:", error)
                 return False
 
     try:
@@ -307,11 +343,16 @@ def save_movie(movie_name, file_id, file_type):
             timeout=30
         )
 
-        print("Movie inserted:", response.status_code, response.text)
+        print(
+            "MOVIE INSERTED:",
+            response.status_code,
+            response.text
+        )
+
         return response.status_code in (200, 201)
 
     except Exception as error:
-        print("Movie insert error:", error)
+        print("MOVIE INSERT ERROR:", error)
         return False
 
 
@@ -333,7 +374,7 @@ def find_movie(typed_name):
         return matches[0]
 
     if len(matches) > 1:
-        print("Multiple movie matches:", typed_name)
+        print("MULTIPLE MOVIE MATCHES:", typed_name)
 
     return None
 
@@ -361,18 +402,21 @@ def save_pending_download(user_id, movie_id):
         )
 
         print(
-            "Pending save status:",
+            "PENDING SAVE:",
+            "USER:",
+            user_id,
+            "MOVIE:",
+            movie_id,
+            "STATUS:",
             response.status_code,
+            "RESPONSE:",
             response.text
         )
 
-        if response.status_code in (200, 201, 204):
-            return True
-
-        return False
+        return response.status_code in (200, 201, 204)
 
     except Exception as error:
-        print("Pending save error:", error)
+        print("PENDING SAVE ERROR:", error)
         return False
 
 
@@ -389,15 +433,24 @@ def get_pending_download(user_id):
             timeout=30
         )
 
+        print(
+            "PENDING LOOKUP:",
+            "USER:",
+            user_id,
+            "STATUS:",
+            response.status_code,
+            "RESPONSE:",
+            response.text
+        )
+
         if response.status_code != 200:
-            print("Pending GET error:", response.text)
             return None
 
         rows = response.json()
         return rows[0] if rows else None
 
     except Exception as error:
-        print("Pending lookup error:", error)
+        print("PENDING LOOKUP ERROR:", error)
         return None
 
 
@@ -412,11 +465,16 @@ def delete_pending_download(user_id):
             timeout=30
         )
 
-        print("Pending delete:", response.status_code, response.text)
+        print(
+            "PENDING DELETE:",
+            response.status_code,
+            response.text
+        )
+
         return response.status_code in (200, 204)
 
     except Exception as error:
-        print("Pending delete error:", error)
+        print("PENDING DELETE ERROR:", error)
         return False
 
 
@@ -459,6 +517,7 @@ def publish_poster(message):
     user_id = message.get("from", {}).get("id")
 
     if user_id != ADMIN_ID:
+        print("POSTER IGNORED: NOT ADMIN:", user_id)
         return
 
     photos = message.get("photo", [])
@@ -521,6 +580,7 @@ def index_movie_file(message):
         file_type = "video"
 
     else:
+        print("INDEX SKIPPED: NO DOCUMENT OR VIDEO")
         return
 
     if not file_name:
@@ -529,7 +589,7 @@ def index_movie_file(message):
     movie_name = clean_name(file_name)
 
     if not movie_name:
-        print("Filename missing")
+        print("FILENAME MISSING")
         return
 
     success = save_movie(movie_name, file_id, file_type)
@@ -543,7 +603,18 @@ def index_movie_file(message):
 
 def handle_start(message):
     chat_id = message["chat"]["id"]
+    user_id = message.get("from", {}).get("id")
     text = message.get("text", "")
+
+    print(
+        "START RECEIVED:",
+        "CHAT ID:",
+        chat_id,
+        "USER ID:",
+        user_id,
+        "TEXT:",
+        text
+    )
 
     parts = text.split(maxsplit=1)
 
@@ -569,21 +640,35 @@ def handle_start(message):
     movie = get_movie_by_id(movie_id)
 
     if not movie:
+        print("START ERROR: MOVIE NOT FOUND:", movie_id)
+
         telegram("sendMessage", {
             "chat_id": chat_id,
             "text": "❌ Movie ಫೈಲ್ ಸಿಗಲಿಲ್ಲ."
         })
         return
 
-    # Save selected movie against this Telegram user
-    saved = save_pending_download(chat_id, movie_id)
+    # Save selected movie against Telegram user ID
+    saved = save_pending_download(user_id, movie_id)
 
     if not saved:
+        print("START ERROR: PENDING SAVE FAILED")
+
         telegram("sendMessage", {
             "chat_id": chat_id,
             "text": "❌ Movie ಆಯ್ಕೆ ಉಳಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
         })
         return
+
+    print(
+        "MOVIE SELECTION SAVED:",
+        "USER:",
+        user_id,
+        "MOVIE:",
+        movie_id,
+        "NAME:",
+        movie.get("movie_name")
+    )
 
     # Only the Join Request button is visible
     telegram("sendMessage", {
@@ -608,30 +693,75 @@ def handle_join_request(join_request):
     chat = join_request.get("chat", {})
     user = join_request.get("from", {})
 
-    if chat.get("id") != MOVIE_CHANNEL_ID:
-        return
-
+    received_channel_id = chat.get("id")
     user_id = user.get("id")
 
+    print("--------------------------------")
+    print("JOIN REQUEST RECEIVED")
+    print("REQUEST CHANNEL ID:", received_channel_id)
+    print("EXPECTED CHANNEL ID:", MOVIE_CHANNEL_ID)
+    print("REQUEST USER ID:", user_id)
+    print("REQUEST USERNAME:", user.get("username"))
+    print("--------------------------------")
+
+    if str(received_channel_id) != str(MOVIE_CHANNEL_ID):
+        print(
+            "JOIN REQUEST IGNORED: CHANNEL ID DOES NOT MATCH",
+            received_channel_id,
+            MOVIE_CHANNEL_ID
+        )
+        return
+
     if not user_id:
+        print("JOIN REQUEST ERROR: USER ID MISSING")
         return
 
     pending = get_pending_download(user_id)
 
     if not pending:
-        print("No pending movie for user:", user_id)
+        print("NO PENDING MOVIE FOR USER:", user_id)
+
+        send_admin(
+            "⚠️ Join Request ಬಂದಿದೆ, ಆದರೆ Pending Movie ಸಿಗಲಿಲ್ಲ.\n"
+            f"User ID: {user_id}\n"
+            "Download ಬಟನ್ ಒತ್ತಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+        )
         return
 
     movie_id = pending.get("movie_id")
 
     if not movie_id:
+        print("PENDING ROW HAS NO MOVIE ID:", pending)
         return
+
+    print(
+        "PENDING MOVIE FOUND:",
+        "USER:",
+        user_id,
+        "MOVIE:",
+        movie_id
+    )
 
     movie = get_movie_by_id(movie_id)
 
     if not movie:
-        print("Movie not found:", movie_id)
+        print("MOVIE NOT FOUND IN DATABASE:", movie_id)
+
+        send_admin(
+            "❌ Pending Movie Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n"
+            f"User ID: {user_id}\n"
+            f"Movie ID: {movie_id}"
+        )
         return
+
+    print(
+        "MOVIE FOUND:",
+        movie.get("movie_name"),
+        "FILE TYPE:",
+        movie.get("file_type"),
+        "FILE ID EXISTS:",
+        bool(movie.get("file_id"))
+    )
 
     # Approve join request
     approval = telegram("approveChatJoinRequest", {
@@ -640,10 +770,18 @@ def handle_join_request(join_request):
     })
 
     if not approval.get("ok"):
-        print("Approval failed:", approval)
+        print("APPROVAL FAILED:", approval)
+
+        send_admin(
+            "❌ Join Request Approve ಆಗಲಿಲ್ಲ.\n"
+            f"User ID: {user_id}\n"
+            + str(approval)
+        )
         return
 
-    # All four buttons send the same selected movie file
+    print("JOIN REQUEST APPROVED:", user_id)
+
+    # Send the same indexed Telegram file
     if movie.get("file_type") == "video":
         method = "sendVideo"
         file_field = "video"
@@ -659,15 +797,23 @@ def handle_join_request(join_request):
 
     if result.get("ok"):
         print(
-            "MOVIE SENT:",
+            "MOVIE SENT SUCCESSFULLY:",
             movie["movie_name"],
-            "TO:",
+            "TO USER:",
             user_id
         )
+
         delete_pending_download(user_id)
+
+        send_admin(
+            "✅ Movie ಕಳುಹಿಸಲಾಗಿದೆ!\n"
+            f"Movie: {movie['movie_name']}\n"
+            f"User ID: {user_id}"
+        )
 
     else:
         print("MOVIE DELIVERY ERROR:", result)
+
         send_admin(
             "❌ Movie ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
             f"User ID: {user_id}\n"
@@ -693,15 +839,27 @@ def webhook():
     )
 
     if secret != WEBHOOK_SECRET:
+        print("WEBHOOK ERROR: SECRET TOKEN DOES NOT MATCH")
         return jsonify({"ok": False}), 403
 
     data = request.get_json(silent=True) or {}
+
+    print("WEBHOOK UPDATE RECEIVED. KEYS:", list(data.keys()))
 
     # JOIN REQUEST
     join_request = data.get("chat_join_request")
 
     if join_request:
-        handle_join_request(join_request)
+        print("WEBHOOK: CHAT JOIN REQUEST UPDATE FOUND")
+
+        try:
+            handle_join_request(join_request)
+        except Exception as error:
+            print("JOIN REQUEST HANDLER CRASH:", repr(error))
+            send_admin(
+                "❌ Join Request Handler Error:\n" + str(error)
+            )
+
         return jsonify({"ok": True})
 
     # PRIVATE MESSAGES
@@ -711,6 +869,16 @@ def webhook():
         user_id = message.get("from", {}).get("id")
         chat_type = message.get("chat", {}).get("type")
         text = message.get("text", "")
+
+        print(
+            "PRIVATE MESSAGE:",
+            "USER:",
+            user_id,
+            "CHAT TYPE:",
+            chat_type,
+            "TEXT:",
+            text
+        )
 
         if text.startswith("/start"):
             handle_start(message)
@@ -728,13 +896,16 @@ def webhook():
     if channel_post:
         source_id = channel_post.get("chat", {}).get("id")
 
+        print("CHANNEL POST RECEIVED:", source_id)
+
         # INDEX PRIVATE MOVIE CHANNEL FILES
-        if source_id == MOVIE_CHANNEL_ID:
+        if str(source_id) == str(MOVIE_CHANNEL_ID):
+            print("MOVIE CHANNEL FILE RECEIVED")
             index_movie_file(channel_post)
             return jsonify({"ok": True})
 
         # PRESERVE OLD FORWARD SYSTEM
-        if source_id == CHANNEL_1_ID:
+        if str(source_id) == str(CHANNEL_1_ID):
             message_id = channel_post.get("message_id")
 
             for destination in DESTINATION_IDS:
@@ -746,6 +917,7 @@ def webhook():
 
             return jsonify({"ok": True})
 
+    print("WEBHOOK UPDATE: NO MATCHING HANDLER")
     return jsonify({"ok": True})
 
 
@@ -757,7 +929,7 @@ def setup_webhook():
     render_url = os.environ.get("RENDER_EXTERNAL_URL")
 
     if not render_url:
-        print("RENDER_EXTERNAL_URL not found")
+        print("RENDER_EXTERNAL_URL NOT FOUND")
         return
 
     try:
@@ -775,10 +947,18 @@ def setup_webhook():
             timeout=30
         )
 
-        print("Webhook setup:", response.text)
+        print("WEBHOOK SETUP:", response.text)
+
+        # Check Telegram webhook configuration
+        info = requests.get(
+            f"{API}/getWebhookInfo",
+            timeout=30
+        )
+
+        print("WEBHOOK INFO:", info.text)
 
     except Exception as error:
-        print("Webhook setup error:", error)
+        print("WEBHOOK SETUP ERROR:", error)
 
 
 setup_webhook()
