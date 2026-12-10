@@ -374,6 +374,11 @@ def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
+    # Kannada-English pronunciation differences
+    name = re.sub(r"oo", "u", name)
+    name = re.sub(r"th", "t", name)
+    name = re.sub(r"dh", "d", name)
+
     name = re.sub(r"c(?=[aou])", "k", name)
     name = re.sub(r"c(?=[ei])", "s", name)
     name = name.replace("ph", "f")
@@ -408,15 +413,39 @@ def movie_names_match(name1, name2):
     words_a = a.split()
     words_b = b.split()
 
-    if len(words_a) >= 2 and len(words_a) <= len(words_b):
-        for i in range(len(words_b) - len(words_a) + 1):
-            if words_b[i:i + len(words_a)] == words_a:
+    # Amma <-> Amman
+    # Allow optional final "n" in the last word only.
+    def final_word_variants(words):
+        variants = [words[:]]
+
+        if words:
+            last = words[-1]
+
+            if len(last) >= 4 and last.endswith("n"):
+                alternate = words[:]
+                alternate[-1] = last[:-1]
+                variants.append(alternate)
+
+        return variants
+
+    variants_a = final_word_variants(words_a)
+    variants_b = final_word_variants(words_b)
+
+    for variant_a in variants_a:
+        for variant_b in variants_b:
+
+            if variant_a == variant_b:
                 return True
 
-    if len(words_b) >= 2 and len(words_b) <= len(words_a):
-        for i in range(len(words_a) - len(words_b) + 1):
-            if words_a[i:i + len(words_b)] == words_b:
-                return True
+            if len(variant_a) >= 2 and len(variant_a) <= len(variant_b):
+                for i in range(len(variant_b) - len(variant_a) + 1):
+                    if variant_b[i:i + len(variant_a)] == variant_a:
+                        return True
+
+            if len(variant_b) >= 2 and len(variant_b) <= len(variant_a):
+                for i in range(len(variant_a) - len(variant_b) + 1):
+                    if variant_a[i:i + len(variant_b)] == variant_b:
+                        return True
 
     return False
 
