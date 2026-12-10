@@ -25,10 +25,32 @@ MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
 POSTER_CHANNEL_ID = int(os.environ["POSTER_CHANNEL_ID"])
 ADMIN_ID = int(os.environ["ADMIN_ID"])
 
-SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
-SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+# Correct Supabase Project URL
+DEFAULT_SUPABASE_URL = (
+    "https://quxujoevwmnifmzxulbt.supabase.co"
+)
 
-BOT_USERNAME = os.environ.get("BOT_USERNAME", "").replace("@", "")
+raw_supabase_url = os.environ.get(
+    "SUPABASE_URL", ""
+).strip().rstrip("/")
+
+if (
+    raw_supabase_url.startswith("https://")
+    and raw_supabase_url.endswith(".supabase.co")
+):
+    SUPABASE_URL = raw_supabase_url
+else:
+    print(
+        "WARNING: Invalid SUPABASE_URL. "
+        "Using the configured project URL."
+    )
+    SUPABASE_URL = DEFAULT_SUPABASE_URL
+
+SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
+
+BOT_USERNAME = os.environ.get(
+    "BOT_USERNAME", "im_love_bot_bot"
+).replace("@", "").strip()
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
@@ -38,9 +60,13 @@ WEBHOOK_SECRET = hashlib.sha256(
 
 HEADERS = {
     "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}",
     "Content-Type": "application/json"
 }
+
+# New Supabase secret keys are not JWT tokens.
+# Old service_role JWT keys use Bearer authentication.
+if not SUPABASE_KEY.startswith("sb_secret_"):
+    HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
 
 # --------------------------------
@@ -173,7 +199,10 @@ def telegram(method, payload):
 
     except Exception as error:
         print("Telegram error:", error)
-        return {"ok": False, "description": str(error)}
+        return {
+            "ok": False,
+            "description": str(error)
+        }
 
 
 def send_admin(text):
@@ -181,20 +210,6 @@ def send_admin(text):
         "chat_id": ADMIN_ID,
         "text": text
     })
-
-
-def get_bot_username():
-    global BOT_USERNAME
-
-    if BOT_USERNAME:
-        return BOT_USERNAME
-
-    result = telegram("getMe", {})
-
-    if result.get("ok"):
-        BOT_USERNAME = result["result"]["username"]
-
-    return BOT_USERNAME
 
 
 # --------------------------------
@@ -260,35 +275,45 @@ def save_movie(movie_name, file_id, file_type):
     for movie in movies:
         if normalize(movie.get("movie_name")) == normalize(movie_name):
 
-            response = requests.patch(
-                f"{SUPABASE_URL}/rest/v1/movie_files",
-                headers=HEADERS,
-                params={"id": f"eq.{movie['id']}"},
-                json={
-                    "movie_name": movie_name,
-                    "file_id": file_id,
-                    "file_type": file_type
-                },
-                timeout=30
-            )
+            try:
+                response = requests.patch(
+                    f"{SUPABASE_URL}/rest/v1/movie_files",
+                    headers=HEADERS,
+                    params={"id": f"eq.{movie['id']}"},
+                    json={
+                        "movie_name": movie_name,
+                        "file_id": file_id,
+                        "file_type": file_type
+                    },
+                    timeout=30
+                )
 
-            print("Movie updated:", response.text)
-            return response.status_code in (200, 204)
+                print("Movie updated:", response.text)
+                return response.status_code in (200, 204)
 
-    response = requests.post(
-        f"{SUPABASE_URL}/rest/v1/movie_files",
-        headers=HEADERS,
-        json={
-            "movie_name": movie_name,
-            "file_id": file_id,
-            "file_type": file_type
-        },
-        timeout=30
-    )
+            except Exception as error:
+                print("Movie update error:", error)
+                return False
 
-    print("Movie inserted:", response.text)
+    try:
+        response = requests.post(
+            f"{SUPABASE_URL}/rest/v1/movie_files",
+            headers=HEADERS,
+            json={
+                "movie_name": movie_name,
+                "file_id": file_id,
+                "file_type": file_type
+            },
+            timeout=30
+        )
 
-    return response.status_code in (200, 201)
+        print("Movie inserted:", response.text)
+
+        return response.status_code in (200, 201)
+
+    except Exception as error:
+        print("Movie insert error:", error)
+        return False
 
 
 def find_movie(typed_name):
@@ -315,24 +340,28 @@ def find_movie(typed_name):
 # DOWNLOAD BUTTONS
 # --------------------------------
 
-def get_buttons():
+def get_buttons(movie_id):
+    deep_link = (
+        f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
+    )
+
     return {
         "inline_keyboard": [
             [{
                 "text": "🔻400MB Download",
-                "callback_data": "download_movie"
+                "url": deep_link
             }],
             [{
                 "text": "🔻700MB Download",
-                "callback_data": "download_movie"
+                "url": deep_link
             }],
             [{
                 "text": "🔻1.2GB 720P Download",
-                "callback_data": "download_movie"
+                "url": deep_link
             }],
             [{
                 "text": "🔻2.5GB 1080P Download",
-                "callback_data": "download_movie"
+                "url": deep_link
             }]
         ]
     }
@@ -360,19 +389,33 @@ def publish_poster(message):
         )
         return
 
+    movie = find_movie(clean_name(caption))
+
+    if not movie:
+        send_admin(
+            "❌ ಈ Movie ಫೈಲ್ Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n\n"
+            "ಮೊದಲು Movie ಫೈಲ್ ಅನ್ನು Private Movie Channel ಗೆ ಹಾಕಿ.\n"
+            "ಫೈಲ್ Index ಆದ ನಂತರ Poster ಕಳುಹಿಸಿ."
+        )
+        return
+
     result = telegram("sendPhoto", {
         "chat_id": POSTER_CHANNEL_ID,
         "photo": photos[-1]["file_id"],
         "caption": caption,
-        "reply_markup": get_buttons()
+        "reply_markup": get_buttons(movie["id"])
     })
 
     if result.get("ok"):
         send_admin(
-            "✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n" + clean_name(caption)
+            "✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n"
+            + clean_name(caption)
         )
     else:
-        send_admin("❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n" + str(result))
+        send_admin(
+            "❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n"
+            + str(result)
+        )
 
 
 # --------------------------------
@@ -406,60 +449,11 @@ def index_movie_file(message):
         return
 
     success = save_movie(movie_name, file_id, file_type)
+
     print("INDEX RESULT:", movie_name, success)
 
-
-# --------------------------------
-# DOWNLOAD BUTTON CALLBACK
-# --------------------------------
-
-def handle_download(callback):
-    callback_id = callback.get("id")
-
-    message = callback.get("message", {})
-    caption = message.get("caption", "").strip()
-
-    if not caption:
-        telegram("answerCallbackQuery", {
-            "callback_query_id": callback_id,
-            "text": "Movie ಹೆಸರು ಸಿಗಲಿಲ್ಲ.",
-            "show_alert": True
-        })
-        return
-
-    movie = find_movie(clean_name(caption))
-
-    if not movie:
-        telegram("answerCallbackQuery", {
-            "callback_query_id": callback_id,
-            "text": "Movie ಫೈಲ್ ಸಿಗಲಿಲ್ಲ ಅಥವಾ ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ಮ್ಯಾಚ್ ಇದೆ.",
-            "show_alert": True
-        })
-        return
-
-    username = get_bot_username()
-
-    if not username:
-        telegram("answerCallbackQuery", {
-            "callback_query_id": callback_id,
-            "text": "Bot username ಸಿಗಲಿಲ್ಲ. Admin ಸಂಪರ್ಕಿಸಿ.",
-            "show_alert": True
-        })
-        return
-
-    # Open bot with selected movie ID
-    deep_link = (
-        f"https://t.me/{username}?start=movie_{movie['id']}"
-    )
-
-    result = telegram("answerCallbackQuery", {
-        "callback_query_id": callback_id,
-        "text": "Join Request ತೆರೆಯಲಾಗುತ್ತಿದೆ...",
-        "url": deep_link
-    })
-
-    if not result.get("ok"):
-        print("Deep link callback error:", result)
+    if not success:
+        print("Movie indexing failed:", movie_name)
 
 
 # --------------------------------
@@ -480,7 +474,10 @@ def handle_start(message):
         return
 
     try:
-        movie_id = int(parts[1].replace("movie_", "", 1))
+        movie_id = int(
+            parts[1].replace("movie_", "", 1)
+        )
+
     except ValueError:
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -497,7 +494,7 @@ def handle_start(message):
         })
         return
 
-    # Create unique join-request link for this user and movie
+    # Unique invite link for this movie and this user
     invite_name = f"m{movie_id}u{chat_id}"
 
     invite = telegram("createChatInviteLink", {
@@ -510,9 +507,13 @@ def handle_start(message):
     if not invite.get("ok"):
         telegram("sendMessage", {
             "chat_id": chat_id,
-            "text": "❌ Join Request Link ರಚಿಸಲು ಆಗಲಿಲ್ಲ.\n"
-                    "Bot ಗೆ Movie Channel ನಲ್ಲಿ Invite Users permission ಇರಬೇಕು."
+            "text": (
+                "❌ Join Request Link ರಚಿಸಲು ಆಗಲಿಲ್ಲ.\n\n"
+                "Bot ಗೆ Movie Channel ನಲ್ಲಿ "
+                "Invite Users permission ಕೊಡಬೇಕು."
+            )
         })
+
         print("Invite creation failed:", invite)
         return
 
@@ -550,8 +551,10 @@ def handle_join_request(join_request):
     user_id = user.get("id")
     invite_name = invite.get("name", "")
 
-    # Read movie ID and user ID from the unique invite link name
-    match = re.fullmatch(r"m(\d+)u(\d+)", invite_name)
+    match = re.fullmatch(
+        r"m(\d+)u(\d+)",
+        invite_name
+    )
 
     if not match:
         print("Unknown join request link:", invite_name)
@@ -561,7 +564,11 @@ def handle_join_request(join_request):
     expected_user_id = int(match.group(2))
 
     if user_id != expected_user_id:
-        print("Join request user mismatch:", user_id, expected_user_id)
+        print(
+            "Join request user mismatch:",
+            user_id,
+            expected_user_id
+        )
         return
 
     movie = get_movie_by_id(movie_id)
@@ -595,7 +602,12 @@ def handle_join_request(join_request):
     })
 
     if result.get("ok"):
-        print("MOVIE SENT:", movie["movie_name"], "TO:", user_id)
+        print(
+            "MOVIE SENT:",
+            movie["movie_name"],
+            "TO:",
+            user_id
+        )
     else:
         print("MOVIE DELIVERY ERROR:", result)
 
@@ -620,15 +632,6 @@ def webhook():
         return jsonify({"ok": False}), 403
 
     data = request.get_json(silent=True) or {}
-
-    # BUTTON CLICK
-    callback = data.get("callback_query")
-
-    if callback:
-        if callback.get("data") == "download_movie":
-            handle_download(callback)
-
-        return jsonify({"ok": True})
 
     # JOIN REQUEST
     join_request = data.get("chat_join_request")
@@ -666,7 +669,7 @@ def webhook():
             index_movie_file(channel_post)
             return jsonify({"ok": True})
 
-        # OLD FORWARD SYSTEM
+        # OLD FORWARD SYSTEM - PRESERVED
         if source_id == CHANNEL_1_ID:
             message_id = channel_post.get("message_id")
 
@@ -693,22 +696,26 @@ def setup_webhook():
         print("RENDER_EXTERNAL_URL not found")
         return
 
-    response = requests.post(
-        f"{API}/setWebhook",
-        json={
-            "url": render_url.rstrip("/") + "/webhook",
-            "secret_token": WEBHOOK_SECRET,
-            "allowed_updates": [
-                "message",
-                "channel_post",
-                "callback_query",
-                "chat_join_request"
-            ]
-        },
-        timeout=30
-    )
+    try:
+        response = requests.post(
+            f"{API}/setWebhook",
+            json={
+                "url": render_url.rstrip("/") + "/webhook",
+                "secret_token": WEBHOOK_SECRET,
+                "allowed_updates": [
+                    "message",
+                    "channel_post",
+                    "callback_query",
+                    "chat_join_request"
+                ]
+            },
+            timeout=30
+        )
 
-    print("Webhook setup:", response.text)
+        print("Webhook setup:", response.text)
+
+    except Exception as error:
+        print("Webhook setup error:", error)
 
 
 setup_webhook()
