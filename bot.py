@@ -228,14 +228,12 @@ def clean_name(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    # Remove Telegram usernames.
     name = re.sub(
         r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
         " ",
         name
     )
 
-    # Remove file extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
@@ -243,7 +241,6 @@ def clean_name(name):
         flags=re.IGNORECASE
     )
 
-    # Symbols and punctuation become spaces.
     cleaned = []
 
     for ch in name:
@@ -303,14 +300,12 @@ def remove_movie_details(name):
     name = unicodedata.normalize("NFC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    # Remove Telegram usernames.
     name = re.sub(
         r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
         " ",
         name
     )
 
-    # Remove extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
@@ -318,21 +313,18 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove channel branding.
     name = re.sub(
         r"(?i)\b[a-z0-9_.]+\s+file\s+group\b",
         " ",
         name
     )
 
-    # Remove bracketed years.
     name = re.sub(
         r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
         " ",
         name
     )
 
-    # Remove file sizes.
     name = re.sub(
         r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb)\b",
         " ",
@@ -340,7 +332,6 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove technical metadata.
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
@@ -355,7 +346,6 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove year values, but keep meaningful numbers like 2 and 3.
     name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
     cleaned = []
@@ -379,13 +369,11 @@ def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
-    # Common English/Kannada phonetic differences.
     name = re.sub(r"c(?=[aou])", "k", name)
     name = re.sub(r"c(?=[ei])", "s", name)
     name = name.replace("ph", "f")
     name = name.replace("v", "w")
 
-    # Keep only English letters and numbers after transliteration.
     name = re.sub(r"[^a-z0-9]+", " ", name)
 
     words = []
@@ -404,11 +392,9 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    # Exact normalized title match.
     if a == b:
         return True
 
-    # Also allow symbols inserted between individual letters.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
@@ -433,7 +419,6 @@ def extract_poster_title(caption):
     caption = str(caption or "").strip()
     lines = [line.strip() for line in caption.splitlines() if line.strip()]
 
-    # Accept only a non-empty Title value on the same line.
     title_match = re.search(
         r"(?im)^[ \t]*(?:🎬[ \t]*)?Title[ \t]*[:：\-][ \t]*(.+?)[ \t]*$",
         caption
@@ -450,7 +435,6 @@ def extract_poster_title(caption):
             print("POSTER TITLE EXTRACTED:", title)
             return clean_name(title)
 
-    # If Title is blank, find the first meaningful line.
     for line in lines:
         line = re.sub(r"^[ \t]*🎬[ \t]*", "", line).strip()
 
@@ -986,30 +970,76 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE SORTING
+# FILE SIZE - REAL TELEGRAM FILE SIZE
 # --------------------------------
 
-def get_file_size_bytes(file_name):
+FILE_SIZE_CACHE = {}
+
+
+def get_file_size_bytes(movie):
+    if isinstance(movie, dict):
+        file_id = movie.get("file_id")
+        file_name = movie.get("movie_name", "")
+    else:
+        file_id = None
+        file_name = str(movie or "")
+
+    if file_id and file_id in FILE_SIZE_CACHE:
+        return FILE_SIZE_CACHE[file_id]
+
+    # Get actual file size from Telegram.
+    if file_id:
+        try:
+            response = requests.get(
+                f"{API}/getFile",
+                params={"file_id": file_id},
+                timeout=30
+            )
+
+            data = response.json()
+
+            if data.get("ok"):
+                file_size = data.get("result", {}).get("file_size")
+
+                if file_size is not None:
+                    file_size = int(file_size)
+                    FILE_SIZE_CACHE[file_id] = file_size
+
+                    print(
+                        "REAL FILE SIZE:",
+                        file_name,
+                        file_size,
+                        "bytes"
+                    )
+
+                    return file_size
+
+            print("TELEGRAM FILE SIZE ERROR:", data)
+
+        except Exception as error:
+            print("FILE SIZE LOOKUP ERROR:", error)
+
+    # Fallback: read size from filename if available.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
-        str(file_name or ""),
+        file_name,
         re.IGNORECASE
     )
 
-    if not match:
-        return None
+    if match:
+        size = float(match.group(1))
+        unit = match.group(2).upper()
 
-    size = float(match.group(1))
-    unit = match.group(2).upper()
+        multipliers = {
+            "KB": 1024,
+            "MB": 1024 ** 2,
+            "GB": 1024 ** 3,
+            "TB": 1024 ** 4
+        }
 
-    multipliers = {
-        "KB": 1024,
-        "MB": 1024 ** 2,
-        "GB": 1024 ** 3,
-        "TB": 1024 ** 4
-    }
+        return int(size * multipliers[unit])
 
-    return int(size * multipliers[unit])
+    return None
 
 
 # --------------------------------
@@ -1019,7 +1049,6 @@ def get_file_size_bytes(file_name):
 def extract_poster_metadata(caption):
     caption = str(caption or "")
 
-    # Do not allow blank fields to capture the next line.
     year_match = re.search(
         r"(?im)^[ \t]*(?:🗓[ \t]*)?Year[ \t]*[:：\-][ \t]*((?:19|20)\d{2})\b",
         caption
@@ -1033,7 +1062,6 @@ def extract_poster_metadata(caption):
     year = year_match.group(1).strip() if year_match else ""
     language = language_match.group(1).strip() if language_match else ""
 
-    # Remove only decorative symbols from the beginning/end.
     language = language.strip()
     language = re.sub(
         r"^[^\w\u0C80-\u0CFF]+|[^\w\u0C80-\u0CFF]+$",
@@ -1049,7 +1077,7 @@ def extract_poster_metadata(caption):
 
 # --------------------------------
 # DOWNLOAD BUTTONS
-# Movie Name | Language | Year
+# Movie Name | Language | Year | MB
 # --------------------------------
 
 def get_buttons(movies, poster_caption="", poster_movie_name=""):
@@ -1057,11 +1085,19 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
+    # Get each file size from Telegram.
+    movie_sizes = {}
+
+    for movie in movies:
+        movie_id = movie.get("id")
+        movie_sizes[movie_id] = get_file_size_bytes(movie)
+
+    # Sort by actual file size.
     sorted_movies = sorted(
         movies,
         key=lambda movie: (
-            get_file_size_bytes(movie.get("movie_name")) is None,
-            get_file_size_bytes(movie.get("movie_name")) or 0
+            movie_sizes.get(movie.get("id")) is None,
+            movie_sizes.get(movie.get("id")) or 0
         )
     )
 
@@ -1071,8 +1107,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
         if not movie_id:
             continue
 
-        # Prefer poster title for button display.
-        # Remove technical details from the filename/title.
         display_title = remove_movie_details(
             poster_movie_name or movie.get("movie_name") or "Movie"
         )
@@ -1080,37 +1114,64 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
         if not display_title:
             display_title = "Movie"
 
-        deep_link = (
-            f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
-        )
+        file_size = movie_sizes.get(movie_id)
 
-        button_parts = ["🎬 " + display_title]
+        size_text = ""
+
+        if file_size is not None:
+            size_mb = file_size / (1024 * 1024)
+            size_text = f"{size_mb:.2f} MB"
+
+        suffix_parts = []
 
         if language:
-            button_parts.append(language)
+            suffix_parts.append(language)
 
         if year:
-            button_parts.append(year)
+            suffix_parts.append(year)
 
-        button_text = " | ".join(button_parts)
+        if size_text:
+            suffix_parts.append(size_text)
+
+        suffix = " | ".join(suffix_parts)
+
+        button_text = "🎬 " + display_title
+
+        if suffix:
+            button_text += " | " + suffix
 
         # Telegram button text maximum: 64 characters.
-        # Preserve language and year; shorten title only.
+        # Preserve the MB value at the end.
         if len(button_text) > 64:
-            suffix_parts = []
-
-            if language:
-                suffix_parts.append(language)
-
-            if year:
-                suffix_parts.append(year)
-
-            suffix = " | ".join(suffix_parts)
+            available_title_length = 64 - len("🎬 ")
 
             if suffix:
-                available_title_length = 64 - len("🎬 ") - len(" | " + suffix)
-            else:
-                available_title_length = 64 - len("🎬 ")
+                available_title_length -= len(" | " + suffix)
+
+            # If metadata is long, shorten language first.
+            if available_title_length < 1 and language:
+                fixed_parts = []
+
+                if year:
+                    fixed_parts.append(year)
+
+                if size_text:
+                    fixed_parts.append(size_text)
+
+                fixed_suffix = " | ".join(fixed_parts)
+
+                max_language_length = max(
+                    1,
+                    64 - len("🎬 ") - len(" | " + fixed_suffix) - 3
+                )
+
+                short_language = language[:max_language_length]
+                suffix_parts = [short_language] + fixed_parts
+                suffix = " | ".join(suffix_parts)
+
+                available_title_length = (
+                    64 - len("🎬 ") - len(" | " + suffix)
+                )
 
             available_title_length = max(1, available_title_length)
 
@@ -1122,19 +1183,18 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
                 else:
                     display_title = display_title[:available_title_length]
 
-            button_parts = ["🎬 " + display_title]
+            button_text = "🎬 " + display_title
 
-            if language:
-                button_parts.append(language)
+            if suffix:
+                button_text += " | " + suffix
 
-            if year:
-                button_parts.append(year)
-
-            button_text = " | ".join(button_parts)
-
-            # If language itself is too long, Telegram's limit still applies.
+            # Final safety limit.
             if len(button_text) > 64:
                 button_text = button_text[:64]
+
+        deep_link = (
+            f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
+        )
 
         keyboard.append([{
             "text": button_text,
@@ -1235,13 +1295,11 @@ def extract_source_movie_title(file_name, caption=""):
         ):
             return clean_name(title)
 
-    # If Title is blank, use the filename instead.
     cleaned_file_name = remove_movie_details(file_name)
 
     if cleaned_file_name:
         return cleaned_file_name
 
-    # If there is no filename, use the first meaningful caption line.
     for line in caption.splitlines():
         line = line.strip()
 
@@ -1372,7 +1430,6 @@ def deliver_movie_to_user(user_id, movie):
     if not related_movies:
         related_movies = [movie]
 
-    # Remove duplicate source messages and file IDs.
     unique_movies = []
     seen_source_ids = set()
     seen_file_ids = set()
@@ -1857,4 +1914,4 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 10000))
-        )
+    )
