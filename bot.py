@@ -970,13 +970,13 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE - REAL TELEGRAM FILE SIZE
+# FILE SIZE - POSTER CAPTION FIRST
 # --------------------------------
 
 FILE_SIZE_CACHE = {}
 
 
-def get_file_size_bytes(movie):
+def get_file_size_bytes(movie, poster_caption=""):
     if isinstance(movie, dict):
         file_id = movie.get("file_id")
         file_name = movie.get("movie_name", "")
@@ -984,10 +984,41 @@ def get_file_size_bytes(movie):
         file_id = None
         file_name = str(movie or "")
 
+    # First: read size directly from poster caption.
+    # This avoids Telegram getFile error for large files.
+    caption_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
+        str(poster_caption or ""),
+        re.IGNORECASE
+    )
+
+    if caption_match:
+        size = float(caption_match.group(1))
+        unit = caption_match.group(2).upper()
+
+        multipliers = {
+            "KB": 1024,
+            "MB": 1024 ** 2,
+            "GB": 1024 ** 3,
+            "TB": 1024 ** 4
+        }
+
+        file_size = int(size * multipliers[unit])
+
+        print(
+            "POSTER CAPTION FILE SIZE:",
+            file_name,
+            caption_match.group(0),
+            file_size,
+            "bytes"
+        )
+
+        return file_size
+
     if file_id and file_id in FILE_SIZE_CACHE:
         return FILE_SIZE_CACHE[file_id]
 
-    # Get actual file size from Telegram.
+    # If caption does not contain a size, try Telegram.
     if file_id:
         try:
             response = requests.get(
@@ -1019,7 +1050,7 @@ def get_file_size_bytes(movie):
         except Exception as error:
             print("FILE SIZE LOOKUP ERROR:", error)
 
-    # Fallback: read size from filename if available.
+    # Final fallback: read size from filename.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
         file_name,
@@ -1085,14 +1116,17 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
-    # Get each file size from Telegram.
+    # Read file sizes from poster caption first.
     movie_sizes = {}
 
     for movie in movies:
         movie_id = movie.get("id")
-        movie_sizes[movie_id] = get_file_size_bytes(movie)
+        movie_sizes[movie_id] = get_file_size_bytes(
+            movie,
+            poster_caption
+        )
 
-    # Sort by actual file size.
+    # Sort by file size.
     sorted_movies = sorted(
         movies,
         key=lambda movie: (
@@ -1120,7 +1154,11 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
         if file_size is not None:
             size_mb = file_size / (1024 * 1024)
-            size_text = f"{size_mb:.2f} MB"
+
+            # Remove unnecessary decimal zeros.
+            formatted_mb = f"{size_mb:.2f}".rstrip("0").rstrip(".")
+
+            size_text = f"{formatted_mb} MB"
 
         suffix_parts = []
 
