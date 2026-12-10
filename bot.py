@@ -43,16 +43,6 @@ else:
 
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
 
-BOT_USERNAME = os.environ.get(
-    "BOT_USERNAME", "im_love_bot_bot"
-).replace("@", "").strip()
-
-CHANNEL_INVITE_LINK = "https://t.me/+EB30IZBLq6BiYWVl"
-
-API = f"https://api.telegram.org/bot{BOT_TOKEN}"
-
-WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()
-
 HEADERS = {
     "apikey": SUPABASE_KEY,
     "Content-Type": "application/json"
@@ -60,6 +50,15 @@ HEADERS = {
 
 if not SUPABASE_KEY.startswith("sb_secret_"):
     HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
+
+BOT_USERNAME = os.environ.get(
+    "BOT_USERNAME", "im_love_bot_bot"
+).replace("@", "").strip()
+
+CHANNEL_INVITE_LINK = "https://t.me/+EB30IZBLq6BiYWVl"
+
+API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()
 
 AUTO_DELETE_SECONDS = 300
 
@@ -123,7 +122,9 @@ def delete_telegram_message(chat_id, message_id):
             "chat_id": chat_id,
             "message_id": message_id
         })
+
         print("AUTO DELETE RESULT:", chat_id, message_id, result)
+
     except Exception as error:
         print("AUTO DELETE ERROR:", error)
 
@@ -137,6 +138,7 @@ def schedule_delete(chat_id, message_id):
         delete_telegram_message,
         args=(chat_id, message_id)
     )
+
     timer.daemon = True
     timer.start()
 
@@ -144,6 +146,7 @@ def schedule_delete(chat_id, message_id):
 def schedule_delete_result(result, chat_id):
     if result and result.get("ok"):
         message_id = result.get("result", {}).get("message_id")
+
         if message_id:
             schedule_delete(chat_id, message_id)
 
@@ -186,11 +189,6 @@ def cleanup_expired_join_messages():
             user_id = row.get("user_id")
 
             if chat_id and message_id:
-                print(
-                    "EXPIRED JOIN MESSAGE FOUND:",
-                    user_id,
-                    message_id
-                )
                 delete_telegram_message(chat_id, message_id)
 
                 requests.delete(
@@ -303,22 +301,6 @@ def normalize(name):
     return name
 
 
-def names_match(typed_name, file_name):
-    a = normalize(typed_name)
-    b = normalize(file_name)
-
-    if not a or not b:
-        return False
-
-    if a == b:
-        return True
-
-    if len(a) >= 4 and (a in b or b in a):
-        return True
-
-    return False
-
-
 # --------------------------------
 # MOVIE TITLE GROUP MATCHING
 # --------------------------------
@@ -327,7 +309,6 @@ def movie_title_key(name):
     name = clean_name(name).lower()
     name = transliterate(name)
 
-    # Punctuation and separators become spaces
     name = re.sub(r"[^a-z0-9]+", " ", name)
 
     # Remove file sizes
@@ -337,11 +318,11 @@ def movie_title_key(name):
         name
     )
 
-    # Remove quality, codec and source tags
+    # Remove technical quality and source tags
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
-        r"hdrip|brrip|bdrip|webrip|webdl|bluray|"
+        r"hdrip|brrip|bdrip|webrip|web\s*dl|bluray|"
         r"hdtv|dvdrip|hdr|hevc|x264|x265|h264|h265|"
         r"aac|ddp|dts|proper|repack|uncut|"
         r"amzn|nf|sunxt|zee5|hotstar"
@@ -353,6 +334,41 @@ def movie_title_key(name):
     name = re.sub(r"\s+", " ", name).strip()
 
     return normalize(name)
+
+
+def movie_names_match(name1, name2):
+    a = movie_title_key(name1)
+    b = movie_title_key(name2)
+
+    if not a or not b:
+        return False
+
+    if a == b:
+        return True
+
+    # Token-based matching: avoid accidental partial-word matches
+    tokens_a = set(a.split())
+    tokens_b = set(b.split())
+
+    # normalize() removes spaces, so use a compact fallback
+    if len(a) >= 4 and len(b) >= 4:
+        if a in b or b in a:
+            return True
+
+    # Kannada/English transliteration can produce compact names
+    # Compare meaningful common tokens where spaces are available
+    if tokens_a and tokens_b:
+        smaller = tokens_a if len(tokens_a) <= len(tokens_b) else tokens_b
+        larger = tokens_b if len(tokens_a) <= len(tokens_b) else tokens_a
+
+        if len(smaller) >= 1 and smaller.issubset(larger):
+            return True
+
+    return False
+
+
+def names_match(typed_name, file_name):
+    return movie_names_match(typed_name, file_name)
 
 
 # --------------------------------
@@ -374,12 +390,7 @@ def extract_poster_title(caption):
 
     first_line = caption.split("\n")[0].strip()
 
-    first_line = re.sub(
-        r"^\s*🎬\s*",
-        "",
-        first_line
-    )
-
+    first_line = re.sub(r"^\s*🎬\s*", "", first_line)
     first_line = re.sub(
         r"(?i)^\s*Title\s*[:：\-]\s*",
         "",
@@ -411,6 +422,7 @@ def register_user(user_id):
         )
 
         print("USER REGISTER:", user_id, response.status_code, response.text)
+
         return response.status_code in (200, 201, 204)
 
     except Exception as error:
@@ -442,7 +454,12 @@ def get_all_users():
                 return None
 
             rows = response.json()
-            users.extend([row["user_id"] for row in rows if row.get("user_id")])
+
+            users.extend([
+                row["user_id"]
+                for row in rows
+                if row.get("user_id")
+            ])
 
             if len(rows) < page_size:
                 break
@@ -461,6 +478,9 @@ def handle_admin_command(message):
     text = message.get("text", "").strip()
 
     if user_id != ADMIN_ID:
+        return False
+
+    if not text:
         return False
 
     if text.split()[0].split("@")[0] == "/users":
@@ -599,13 +619,6 @@ def get_movies():
 
             all_movies.extend(rows)
 
-            print(
-                "MOVIE DATABASE PAGE:",
-                "OFFSET:", offset,
-                "FETCHED:", len(rows),
-                "TOTAL:", len(all_movies)
-            )
-
             if len(rows) < page_size:
                 break
 
@@ -645,7 +658,7 @@ def get_movie_by_id(movie_id):
 
 
 # --------------------------------
-# SAVE EVERY SOURCE FILE SEPARATELY
+# SAVE EVERY SOURCE POST SEPARATELY
 # --------------------------------
 
 def save_movie(movie_name, file_id, file_type, source_message_id):
@@ -661,7 +674,6 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
     movies = get_movies()
 
     if movies is None:
-        print("DATABASE LOOKUP FAILED.")
         return False
 
     existing = None
@@ -671,22 +683,25 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
             existing = movie
             break
 
+    movie_data = {
+        "movie_name": movie_name,
+        "file_id": file_id,
+        "file_type": file_type,
+        "source_message_id": source_message_id
+    }
+
     if existing:
         try:
             response = requests.patch(
                 f"{SUPABASE_URL}/rest/v1/movie_files",
                 headers=HEADERS,
                 params={"id": f"eq.{existing['id']}"},
-                json={
-                    "movie_name": movie_name,
-                    "file_id": file_id,
-                    "file_type": file_type,
-                    "source_message_id": source_message_id
-                },
+                json=movie_data,
                 timeout=30
             )
 
             print("MOVIE SOURCE UPDATED:", response.status_code, response.text)
+
             return response.status_code in (200, 204)
 
         except Exception as error:
@@ -697,16 +712,12 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
         response = requests.post(
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
-            json={
-                "movie_name": movie_name,
-                "file_id": file_id,
-                "file_type": file_type,
-                "source_message_id": source_message_id
-            },
+            json=movie_data,
             timeout=30
         )
 
         print("MOVIE INSERTED:", response.status_code, response.text)
+
         return response.status_code in (200, 201)
 
     except Exception as error:
@@ -726,7 +737,10 @@ def find_movies(typed_name):
 
     matches = [
         movie for movie in movies
-        if names_match(typed_name, movie.get("movie_name", ""))
+        if names_match(
+            typed_name,
+            movie.get("movie_name", "")
+        )
     ]
 
     matches.sort(
@@ -797,6 +811,7 @@ def update_pending_join_message(user_id, chat_id, message_id):
         )
 
         print("JOIN MESSAGE ID SAVE:", response.status_code, response.text)
+
         return response.status_code in (200, 204)
 
     except Exception as error:
@@ -823,6 +838,7 @@ def get_pending_download(user_id):
             return None
 
         rows = response.json()
+
         return rows[0] if rows else None
 
     except Exception as error:
@@ -840,6 +856,7 @@ def delete_pending_download(user_id):
         )
 
         print("PENDING DELETE:", response.status_code, response.text)
+
         return response.status_code in (200, 204)
 
     except Exception as error:
@@ -864,7 +881,12 @@ def has_user_requested_once(user_id):
             timeout=30
         )
 
-        print("ONE-TIME REQUEST CHECK:", user_id, response.status_code, response.text)
+        print(
+            "ONE-TIME REQUEST CHECK:",
+            user_id,
+            response.status_code,
+            response.text
+        )
 
         if response.status_code != 200:
             return None
@@ -889,7 +911,13 @@ def save_user_request_once(user_id):
             timeout=30
         )
 
-        print("ONE-TIME REQUEST SAVE:", user_id, response.status_code, response.text)
+        print(
+            "ONE-TIME REQUEST SAVE:",
+            user_id,
+            response.status_code,
+            response.text
+        )
+
         return response.status_code in (200, 201, 204)
 
     except Exception as error:
@@ -898,11 +926,12 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# DOWNLOAD BUTTONS - ONE BUTTON PER FILE
+# DOWNLOAD BUTTONS - ONE BUTTON PER MOVIE
 # --------------------------------
 
 def get_buttons(movies):
     keyboard = []
+    seen_titles = set()
 
     for movie in movies:
         movie_id = movie.get("id")
@@ -910,6 +939,13 @@ def get_buttons(movies):
 
         if not movie_id:
             continue
+
+        title_key = movie_title_key(movie_name)
+
+        if not title_key or title_key in seen_titles:
+            continue
+
+        seen_titles.add(title_key)
 
         deep_link = (
             f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
@@ -952,17 +988,15 @@ def publish_poster(message):
     poster_movie_name = extract_poster_title(caption)
 
     print("POSTER SEARCH TITLE:", poster_movie_name)
-    print("POSTER SEARCH NORMALIZED:", normalize(poster_movie_name))
 
     movies = find_movies(poster_movie_name)
 
     if not movies:
         send_admin(
             "❌ ಈ Movie ಫೈಲ್ Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n\n"
-            f"ಹುಡುಕಿದ Movie ಹೆಸರು: {poster_movie_name}\n"
-            f"Normalized Name: {normalize(poster_movie_name)}\n\n"
-            "ಮೊದಲು Movie ಫೈಲ್ ಅನ್ನು Private Movie Channel ಗೆ ಹಾಕಿ.\n"
-            "ಫೈಲ್ Index ಆದ ನಂತರ Poster ಕಳುಹಿಸಿ."
+            f"ಹುಡುಕಿದ Movie ಹೆಸರು: {poster_movie_name}\n\n"
+            "ಮೊದಲು Movie ಫೈಲ್ ಅಥವಾ Photo Post ಅನ್ನು Private Movie Channel ಗೆ ಹಾಕಿ.\n"
+            "ಅದು Index ಆದ ನಂತರ Poster ಕಳುಹಿಸಿ."
         )
         return
 
@@ -982,11 +1016,7 @@ def publish_poster(message):
         send_admin(
             "✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n"
             f"Poster Title: {poster_movie_name}\n"
-            f"ಒಟ್ಟು ಫೈಲ್‌ಗಳು: {len(movies)}\n\n"
-            + "\n".join(
-                f"🎬 {movie.get('movie_name')}"
-                for movie in movies
-            )
+            f"ಒಟ್ಟು ಫೈಲ್ ದಾಖಲೆಗಳು: {len(movies)}"
         )
     else:
         send_admin("❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n" + str(result))
@@ -999,6 +1029,11 @@ def publish_poster(message):
 def index_movie_file(message):
     document = message.get("document")
     video = message.get("video")
+    photos = message.get("photo")
+
+    file_id = None
+    file_type = None
+    file_name = ""
 
     if document:
         file_id = document.get("file_id")
@@ -1010,17 +1045,28 @@ def index_movie_file(message):
         file_name = video.get("file_name", "")
         file_type = "video"
 
+    elif photos:
+        # Photo post: save the largest available photo.
+        file_id = photos[-1].get("file_id")
+        file_type = "photo"
+
+        caption = message.get("caption", "").strip()
+        file_name = extract_poster_title(caption)
+
     else:
-        print("INDEX SKIPPED: NO DOCUMENT OR VIDEO")
+        print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
         return
 
     if not file_name:
         file_name = message.get("caption", "")
 
-    movie_name = clean_name(file_name)
+    if file_type != "photo":
+        movie_name = clean_name(file_name)
+    else:
+        movie_name = clean_name(file_name)
 
     if not movie_name:
-        print("FILENAME MISSING")
+        print("INDEX SKIPPED: MOVIE NAME MISSING")
         return
 
     source_message_id = message.get("message_id")
@@ -1032,7 +1078,13 @@ def index_movie_file(message):
         source_message_id
     )
 
-    print("INDEX RESULT:", movie_name, source_message_id, success)
+    print(
+        "INDEX RESULT:",
+        movie_name,
+        file_type,
+        source_message_id,
+        success
+    )
 
 
 # --------------------------------
@@ -1059,7 +1111,7 @@ def send_delivery_notice(user_id):
 
 
 # --------------------------------
-# SEND ALL MATCHING MOVIE FILES
+# SEND ALL MATCHING MOVIE FILES + PHOTO POSTS
 # --------------------------------
 
 def deliver_movie_to_user(user_id, movie):
@@ -1078,37 +1130,46 @@ def deliver_movie_to_user(user_id, movie):
     related_movies = []
 
     for item in all_movies:
-        item_name = movie_title_key(item.get("movie_name", ""))
+        item_name = item.get("movie_name", "")
 
-        if not item_name:
-            continue
-
-        # Selected movie title and database title matching
-        if (
-            selected_name == item_name
-            or (len(selected_name) >= 4 and selected_name in item_name)
-            or (len(item_name) >= 4 and item_name in selected_name)
+        if movie_names_match(
+            movie.get("movie_name", ""),
+            item_name
         ):
             related_movies.append(item)
 
     if not related_movies:
         related_movies = [movie]
 
-    # Avoid duplicate source messages
+    # Remove duplicate source messages and duplicate Telegram file IDs.
     unique_movies = []
     seen_source_ids = set()
+    seen_file_ids = set()
 
     for item in related_movies:
         source_id = str(item.get("source_message_id") or "")
+        file_id = str(item.get("file_id") or "")
 
-        if not source_id or source_id in seen_source_ids:
+        if not source_id:
+            continue
+
+        if source_id in seen_source_ids:
+            continue
+
+        # Avoid duplicate copies of the same Telegram media file.
+        if file_id and file_id in seen_file_ids:
             continue
 
         seen_source_ids.add(source_id)
+
+        if file_id:
+            seen_file_ids.add(file_id)
+
         unique_movies.append(item)
 
     related_movies = unique_movies
 
+    # Send older source posts first.
     related_movies.sort(
         key=lambda item: (
             int(item.get("source_message_id") or 0),
@@ -1117,11 +1178,18 @@ def deliver_movie_to_user(user_id, movie):
     )
 
     print(
-        "RELATED MOVIE FILES:",
+        "RELATED MOVIE POSTS:",
         movie.get("movie_name"),
         "TOTAL:",
         len(related_movies),
-        [item.get("movie_name") for item in related_movies]
+        [
+            (
+                item.get("movie_name"),
+                item.get("file_type"),
+                item.get("source_message_id")
+            )
+            for item in related_movies
+        ]
     )
 
     success_count = 0
@@ -1130,12 +1198,15 @@ def deliver_movie_to_user(user_id, movie):
     for item in related_movies:
         source_message_id = item.get("source_message_id")
         movie_name = item.get("movie_name", "Movie")
+        file_type = item.get("file_type", "")
 
         if not source_message_id:
             failed_count += 1
-            print("SOURCE MESSAGE ID MISSING:", movie_name)
             continue
 
+        # copyMessage copies the original source post.
+        # For photo posts, the original inline URL buttons are copied
+        # along with the photo post when Telegram preserves its markup.
         result = telegram("copyMessage", {
             "chat_id": user_id,
             "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
@@ -1153,8 +1224,9 @@ def deliver_movie_to_user(user_id, movie):
             success_count += 1
 
             print(
-                "MOVIE FILE SENT:",
+                "MOVIE POST SENT:",
                 movie_name,
+                file_type,
                 "USER:",
                 user_id
             )
@@ -1163,8 +1235,9 @@ def deliver_movie_to_user(user_id, movie):
             failed_count += 1
 
             print(
-                "MOVIE FILE COPY FAILED:",
+                "MOVIE POST COPY FAILED:",
                 movie_name,
+                file_type,
                 result
             )
 
@@ -1181,7 +1254,7 @@ def deliver_movie_to_user(user_id, movie):
 
     if failed_count > 0:
         send_admin(
-            "⚠️ ಕೆಲವು Movie ಫೈಲ್‌ಗಳು ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
+            "⚠️ ಕೆಲವು Movie ಫೈಲ್/ಪೋಸ್ಟ್‌ಗಳು ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
             f"Movie: {movie.get('movie_name')}\n"
             f"User ID: {user_id}\n"
             f"ಯಶಸ್ವಿ: {success_count}\n"
@@ -1301,7 +1374,11 @@ def handle_start(message):
     join_message_id = join_message.get("result", {}).get("message_id")
 
     if join_message_id:
-        update_pending_join_message(user_id, chat_id, join_message_id)
+        update_pending_join_message(
+            user_id,
+            chat_id,
+            join_message_id
+        )
 
         schedule_delete(chat_id, join_message_id)
 
@@ -1336,6 +1413,7 @@ def handle_join_request(join_request):
 
     if not pending:
         print("NO PENDING MOVIE FOR USER:", user_id)
+
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ, ಆದರೆ Pending Movie ಸಿಗಲಿಲ್ಲ.\n"
             f"User ID: {user_id}"
@@ -1382,8 +1460,10 @@ def handle_join_request(join_request):
             f"User ID: {user_id}\n"
             "Join Request ಅನ್ನು Bot approve ಮಾಡಿಲ್ಲ."
         )
+
     else:
         print("MOVIE DELIVERY FAILED. REQUEST STATE KEPT:", user_id)
+
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ. User Request Status ಉಳಿಸಲಾಗಿದೆ.\n"
             "ಫೈಲ್ ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.\n"
@@ -1413,13 +1493,13 @@ def webhook():
         print("WEBHOOK ERROR: SECRET TOKEN DOES NOT MATCH")
         return jsonify({"ok": False}), 403
 
-    # Webhook ಬಂದಾಗ 5 ನಿಮಿಷ ಮೀರಿದ Join ಮೆಸೇಜ್ ಪರಿಶೀಲನೆ.
     try:
         cleanup_expired_join_messages()
     except Exception as error:
         print("JOIN MESSAGE CLEANUP ERROR:", repr(error))
 
     data = request.get_json(silent=True) or {}
+
     print("WEBHOOK UPDATE RECEIVED. KEYS:", list(data.keys()))
 
     join_request = data.get("chat_join_request")
@@ -1427,6 +1507,7 @@ def webhook():
     if join_request:
         try:
             handle_join_request(join_request)
+
         except Exception as error:
             print("JOIN REQUEST HANDLER CRASH:", repr(error))
             send_admin("❌ Join Request Handler Error:\n" + str(error))
@@ -1445,6 +1526,7 @@ def webhook():
         if text.startswith("/start"):
             try:
                 handle_start(message)
+
             except Exception as error:
                 print("START HANDLER ERROR:", repr(error))
 
@@ -1477,11 +1559,14 @@ def webhook():
 
     if channel_post:
         source_id = channel_post.get("chat", {}).get("id")
+
         print("CHANNEL POST RECEIVED:", source_id)
 
         if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
             try:
+                # Index documents, videos and photo posts.
                 index_movie_file(channel_post)
+
             except Exception as error:
                 print("MOVIE INDEX ERROR:", repr(error))
                 send_admin("❌ Movie Index Error:\n" + str(error))
@@ -1501,6 +1586,7 @@ def webhook():
             return jsonify({"ok": True})
 
     print("WEBHOOK UPDATE: NO MATCHING HANDLER")
+
     return jsonify({"ok": True})
 
 
@@ -1536,6 +1622,7 @@ def setup_webhook():
             f"{API}/getWebhookInfo",
             timeout=30
         )
+
         print("WEBHOOK INFO:", info.text)
 
     except Exception as error:
