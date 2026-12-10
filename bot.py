@@ -199,7 +199,7 @@ def cleanup_expired_join_messages():
                 )
 
     except Exception as error:
-        print("EXPIRED JOIN CLEANUP ERROR:", repr(error))
+        print("EXPIRED JOIN CLEANUP ERROR:", error)
 
 
 # --------------------------------
@@ -346,17 +346,13 @@ def movie_names_match(name1, name2):
     if a == b:
         return True
 
-    # Token-based matching: avoid accidental partial-word matches
     tokens_a = set(a.split())
     tokens_b = set(b.split())
 
-    # normalize() removes spaces, so use a compact fallback
     if len(a) >= 4 and len(b) >= 4:
         if a in b or b in a:
             return True
 
-    # Kannada/English transliteration can produce compact names
-    # Compare meaningful common tokens where spaces are available
     if tokens_a and tokens_b:
         smaller = tokens_a if len(tokens_a) <= len(tokens_b) else tokens_b
         larger = tokens_b if len(tokens_a) <= len(tokens_b) else tokens_a
@@ -926,31 +922,24 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# DOWNLOAD BUTTONS - ONE BUTTON PER MOVIE
+# DOWNLOAD BUTTONS - ONE BUTTON PER FILE
 # --------------------------------
 
 def get_buttons(movies):
     keyboard = []
-    seen_titles = set()
 
     for movie in movies:
         movie_id = movie.get("id")
-        movie_name = str(movie.get("movie_name") or "Movie")
+        movie_name = str(movie.get("movie_name") or "Movie").strip()
 
         if not movie_id:
             continue
-
-        title_key = movie_title_key(movie_name)
-
-        if not title_key or title_key in seen_titles:
-            continue
-
-        seen_titles.add(title_key)
 
         deep_link = (
             f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
         )
 
+        # Original saved file name on every button
         button_text = "🎬 " + movie_name
 
         if len(button_text) > 64:
@@ -1046,7 +1035,6 @@ def index_movie_file(message):
         file_type = "video"
 
     elif photos:
-        # Photo post: save the largest available photo.
         file_id = photos[-1].get("file_id")
         file_type = "photo"
 
@@ -1060,10 +1048,7 @@ def index_movie_file(message):
     if not file_name:
         file_name = message.get("caption", "")
 
-    if file_type != "photo":
-        movie_name = clean_name(file_name)
-    else:
-        movie_name = clean_name(file_name)
+    movie_name = clean_name(file_name)
 
     if not movie_name:
         print("INDEX SKIPPED: MOVIE NAME MISSING")
@@ -1156,7 +1141,6 @@ def deliver_movie_to_user(user_id, movie):
         if source_id in seen_source_ids:
             continue
 
-        # Avoid duplicate copies of the same Telegram media file.
         if file_id and file_id in seen_file_ids:
             continue
 
@@ -1204,9 +1188,6 @@ def deliver_movie_to_user(user_id, movie):
             failed_count += 1
             continue
 
-        # copyMessage copies the original source post.
-        # For photo posts, the original inline URL buttons are copied
-        # along with the photo post when Telegram preserves its markup.
         result = telegram("copyMessage", {
             "chat_id": user_id,
             "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
@@ -1564,7 +1545,6 @@ def webhook():
 
         if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
             try:
-                # Index documents, videos and photo posts.
                 index_movie_file(channel_post)
 
             except Exception as error:
