@@ -397,30 +397,56 @@ def names_match(typed_name, file_name):
 
 def extract_poster_title(caption):
     caption = str(caption or "").strip()
+    lines = [line.strip() for line in caption.splitlines() if line.strip()]
 
+    # Only accept a non-empty value on the same line as "Title:".
+    # Horizontal whitespace prevents an empty Title line from capturing
+    # the next line, such as "Year : 2026".
     title_match = re.search(
-        r"(?im)^\s*(?:🎬\s*)?Title\s*[:：\-]\s*(.*?)\s*$",
+        r"(?im)^[ \t]*(?:🎬[ \t]*)?Title[ \t]*[:：\-][ \t]*(.+?)[ \t]*$",
         caption
     )
 
     if title_match:
         title = title_match.group(1).strip()
         title = title.lstrip("-–— \u00a0").strip()
-        print("POSTER TITLE EXTRACTED:", title)
-        return clean_name(title)
+        if title and not re.match(
+            r"(?i)^(?:year|quality|language|size|file\s*size|channel\s*link)\b",
+            title
+        ):
+            print("POSTER TITLE EXTRACTED FROM TITLE LINE:", title)
+            return clean_name(title)
 
-    first_line = caption.split("\n")[0].strip()
-    first_line = re.sub(r"^\s*🎬\s*", "", first_line)
-    first_line = re.sub(
-        r"(?i)^\s*Title\s*[:：\-]\s*",
-        "",
-        first_line
-    )
+    # If Title is blank, use the first meaningful caption line.
+    # Never treat Year, Quality, Language or other metadata as the title.
+    for line in lines:
+        line = re.sub(r"^[ \t]*🎬[ \t]*", "", line).strip()
+        line = re.sub(
+            r"(?i)^[ \t]*Title[ \t]*[:：\-][ \t]*",
+            "",
+            line
+        ).strip()
+        line = line.lstrip("-–— \u00a0").strip()
 
-    title = clean_name(first_line)
-    title = title.lstrip("-–— \u00a0").strip()
-    print("POSTER TITLE FALLBACK:", title)
-    return title
+        if not line:
+            continue
+
+        if re.match(
+            r"(?i)^(?:year|quality|language|size|file\s*size|channel\s*link)\b",
+            line
+        ):
+            continue
+
+        if re.match(r"^(?:19|20)\d{2}$", line):
+            continue
+
+        title = clean_name(line)
+        if title:
+            print("POSTER TITLE FALLBACK:", title)
+            return title
+
+    print("POSTER TITLE NOT FOUND")
+    return ""
 
 
 # --------------------------------
