@@ -612,6 +612,10 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
         return False
 
 
+# --------------------------------
+# MOVIE SEARCH - FIXED
+# --------------------------------
+
 def find_movie(typed_name):
     movies = get_movies()
 
@@ -623,18 +627,47 @@ def find_movie(typed_name):
         if names_match(typed_name, movie.get("movie_name", ""))
     ]
 
+    if not matches:
+        print("NO MOVIE MATCH:", typed_name)
+        return None
+
     if len(matches) == 1:
-        print("MOVIE MATCH FOUND:", typed_name, matches[0].get("movie_name"))
+        print(
+            "MOVIE MATCH FOUND:",
+            typed_name,
+            matches[0].get("movie_name")
+        )
         return matches[0]
 
-    if len(matches) > 1:
-        print(
-            "MULTIPLE MOVIE MATCHES:",
-            typed_name,
-            [m.get("movie_name") for m in matches]
-        )
+    # ಒಂದೇ Movieಗೆ ಹಲವು Quality ಫೈಲ್‌ಗಳಿದ್ದರೆ
+    # ಇತ್ತೀಚಿನ Source Message ID ಇರುವ ಫೈಲ್ ಆಯ್ಕೆ ಮಾಡುವುದು.
 
-    return None
+    matches.sort(
+        key=lambda movie: (
+            int(movie.get("source_message_id") or 0),
+            int(movie.get("id") or 0)
+        ),
+        reverse=True
+    )
+
+    selected = matches[0]
+
+    print(
+        "MULTIPLE MATCHES FOUND:",
+        typed_name,
+        [m.get("movie_name") for m in matches]
+    )
+
+    print(
+        "SELECTED MOVIE:",
+        selected.get("movie_name"),
+        "ID:",
+        selected.get("id"),
+        "SOURCE MESSAGE:",
+        selected.get("source_message_id")
+    )
+
+    return selected
 
 
 # --------------------------------
