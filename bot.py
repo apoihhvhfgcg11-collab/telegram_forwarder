@@ -195,16 +195,12 @@ def transliterate(text):
 
 def normalize(name):
     name = str(name or "")
-
-    # Kannada Unicode characters normalization
     name = unicodedata.normalize("NFC", name)
 
     name = clean_name(name).lower()
     name = transliterate(name)
 
     name = re.sub(r"[^a-z0-9]", "", name)
-
-    # Repeated vowels normalize
     name = re.sub(r"([aeiou])\1+", r"\1", name)
 
     return name
@@ -217,11 +213,9 @@ def names_match(typed_name, file_name):
     if not a or not b:
         return False
 
-    # Exact match
     if a == b:
         return True
 
-    # Match movie title inside full filename
     if len(a) >= 4 and (a in b or b in a):
         return True
 
@@ -235,8 +229,6 @@ def names_match(typed_name, file_name):
 def extract_poster_title(caption):
     caption = str(caption or "").strip()
 
-    # Find Title line in poster caption.
-    # Example: 🎬 Title : ಮಂದಾಡಿ
     title_match = re.search(
         r"(?im)^\s*(?:🎬\s*)?Title\s*[:：\-]\s*(.*?)\s*$",
         caption
@@ -247,7 +239,6 @@ def extract_poster_title(caption):
         print("POSTER TITLE EXTRACTED:", title)
         return clean_name(title)
 
-    # If there is no Title label, use the first line.
     first_line = caption.split("\n")[0].strip()
 
     first_line = re.sub(
@@ -479,25 +470,64 @@ def check_user_membership(user_id):
 # --------------------------------
 
 def get_movies():
+    """
+    Read all movie records from Supabase in pages.
+    This avoids the default 1000-row response limit.
+    """
+
+    all_movies = []
+    offset = 0
+    page_size = 1000
+
     try:
-        response = requests.get(
-            f"{SUPABASE_URL}/rest/v1/movie_files",
-            headers=HEADERS,
-            params={
-                "select": "id,movie_name,file_id,file_type,source_message_id",
-                "limit": "10000"
-            },
-            timeout=30
-        )
+        while True:
+            response = requests.get(
+                f"{SUPABASE_URL}/rest/v1/movie_files",
+                headers={
+                    **HEADERS,
+                    "Range-Unit": "items",
+                    "Range": f"{offset}-{offset + page_size - 1}"
+                },
+                params={
+                    "select": "id,movie_name,file_id,file_type,source_message_id",
+                    "order": "id.asc"
+                },
+                timeout=30
+            )
 
-        if response.status_code != 200:
-            print("SUPABASE MOVIES GET ERROR:", response.status_code, response.text)
-            return None
+            if response.status_code not in (200, 206):
+                print(
+                    "SUPABASE MOVIES GET ERROR:",
+                    response.status_code,
+                    response.text
+                )
+                return None
 
-        return response.json()
+            rows = response.json()
+
+            if not isinstance(rows, list):
+                print("SUPABASE MOVIES INVALID RESPONSE:", rows)
+                return None
+
+            all_movies.extend(rows)
+
+            print(
+                "MOVIE DATABASE PAGE:",
+                "OFFSET:", offset,
+                "FETCHED:", len(rows),
+                "TOTAL:", len(all_movies)
+            )
+
+            if len(rows) < page_size:
+                break
+
+            offset += page_size
+
+        print("TOTAL MOVIES LOADED:", len(all_movies))
+        return all_movies
 
     except Exception as error:
-        print("SUPABASE MOVIES ERROR:", error)
+        print("SUPABASE MOVIES ERROR:", repr(error))
         return None
 
 
@@ -598,7 +628,11 @@ def find_movie(typed_name):
         return matches[0]
 
     if len(matches) > 1:
-        print("MULTIPLE MOVIE MATCHES:", typed_name)
+        print(
+            "MULTIPLE MOVIE MATCHES:",
+            typed_name,
+            [m.get("movie_name") for m in matches]
+        )
 
     return None
 
@@ -802,13 +836,6 @@ def publish_poster(message):
         send_admin("❌ ಫೋಟೋ ಜೊತೆಗೆ Movie ಹೆಸರನ್ನು Caption ನಲ್ಲಿ ಹಾಕಿ ಕಳುಹಿಸಿ.")
         return
 
-    # Extract only the Movie Title from the full poster caption.
-    # Example:
-    # 🎬 Title : ಮಂದಾಡಿ
-    # 🗓 Year : 2003
-    # 🗜 Quality : #HDRip
-    # 🎙 Language : Kannada
-
     poster_movie_name = extract_poster_title(caption)
 
     print("POSTER SEARCH TITLE:", poster_movie_name)
@@ -977,7 +1004,6 @@ def handle_start(message):
     if not user_id:
         return
 
-    # Register every user who starts the bot.
     if not register_user(user_id):
         print("WARNING: USER REGISTRATION FAILED:", user_id)
 
@@ -1017,7 +1043,6 @@ def handle_start(message):
         })
         return
 
-    # A user who has already sent a real join request gets direct delivery.
     if already_requested:
         print("USER ALREADY REQUESTED. DIRECT DELIVERY:", user_id)
 
@@ -1028,7 +1053,6 @@ def handle_start(message):
 
         return
 
-    # Not yet requested: keep the selected movie pending.
     saved = save_pending_download(user_id, movie_id)
 
     if not saved:
@@ -1115,7 +1139,6 @@ def handle_join_request(join_request):
         )
         return
 
-    # This is the actual request event. Mark the user only now.
     if not save_user_request_once(user_id):
         send_admin(
             "❌ ನಿಜವಾದ Join Request ಬಂದರೂ User Request Status ಉಳಿಸಲಾಗಲಿಲ್ಲ.\n"
@@ -1123,7 +1146,6 @@ def handle_join_request(join_request):
         )
         return
 
-    # Delete the request instruction immediately.
     join_chat_id = pending.get("join_chat_id")
     join_message_id = pending.get("join_message_id")
 
@@ -1146,7 +1168,6 @@ def handle_join_request(join_request):
         )
         return
 
-    # Do not approve the join request. Send the movie immediately.
     delivered = deliver_movie_to_user(user_id, movie)
 
     if delivered:
@@ -1192,7 +1213,6 @@ def webhook():
     data = request.get_json(silent=True) or {}
     print("WEBHOOK UPDATE RECEIVED. KEYS:", list(data.keys()))
 
-    # JOIN REQUEST
     join_request = data.get("chat_join_request")
 
     if join_request:
@@ -1204,7 +1224,6 @@ def webhook():
 
         return jsonify({"ok": True})
 
-    # PRIVATE MESSAGES
     message = data.get("message")
 
     if message:
@@ -1229,7 +1248,6 @@ def webhook():
 
             return jsonify({"ok": True})
 
-        # Admin-only commands
         if user_id == ADMIN_ID and chat_type == "private":
             try:
                 if text.startswith("/users") or text.startswith("/broadcast"):
@@ -1246,14 +1264,12 @@ def webhook():
 
         return jsonify({"ok": True})
 
-    # CHANNEL POSTS
     channel_post = data.get("channel_post")
 
     if channel_post:
         source_id = channel_post.get("chat", {}).get("id")
         print("CHANNEL POST RECEIVED:", source_id)
 
-        # INDEX PRIVATE SOURCE MOVIE CHANNEL FILES
         if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
             try:
                 index_movie_file(channel_post)
@@ -1263,7 +1279,6 @@ def webhook():
 
             return jsonify({"ok": True})
 
-        # PRESERVE OLD FORWARD SYSTEM
         if str(source_id) == str(CHANNEL_1_ID):
             message_id = channel_post.get("message_id")
 
