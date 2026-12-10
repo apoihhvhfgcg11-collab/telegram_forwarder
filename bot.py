@@ -65,7 +65,6 @@ print("Join Request Channel ID:", MOVIE_CHANNEL_ID)
 print("Poster Channel ID:", POSTER_CHANNEL_ID)
 print("Supabase URL:", SUPABASE_URL)
 
-
 # --------------------------------
 # TELEGRAM API
 # --------------------------------
@@ -320,7 +319,7 @@ def remove_movie_details(name):
     )
 
     name = re.sub(
-        r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
+        r"[\[\(]\s*(?:19|20)\d{2}\s*[\]\)]",
         " ",
         name
     )
@@ -971,13 +970,13 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE - SUPABASE FILE SIZE
+# FILE SIZE - REAL TELEGRAM FILE SIZE
 # --------------------------------
 
 FILE_SIZE_CACHE = {}
 
 
-def get_file_size_bytes(movie, poster_caption=""):
+def get_file_size_bytes(movie):
     if isinstance(movie, dict):
         file_size = movie.get("file_size") or 0
         file_name = movie.get("movie_name", "")
@@ -985,36 +984,19 @@ def get_file_size_bytes(movie, poster_caption=""):
         file_size = 0
         file_name = str(movie or "")
 
-    # First: use exact file size saved in Supabase.
     try:
-        file_size = int(file_size or 0)
-
-        if file_size > 0:
-            print(
-                "SUPABASE FILE SIZE:",
-                file_name,
-                file_size,
-                "bytes"
-            )
-            return file_size
-
+        file_size = int(file_size)
     except (TypeError, ValueError):
-        pass
+        file_size = 0
 
-    # Second: fallback to size written in poster caption.
+    if file_size > 0:
+        return file_size
+
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
-        str(poster_caption or ""),
+        file_name,
         re.IGNORECASE
     )
-
-    # Third: fallback to size written in movie filename.
-    if not match:
-        match = re.search(
-            r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
-            file_name,
-            re.IGNORECASE
-        )
 
     if match:
         size = float(match.group(1))
@@ -1027,16 +1009,7 @@ def get_file_size_bytes(movie, poster_caption=""):
             "TB": 1024 ** 4
         }
 
-        file_size = int(size * multipliers[unit])
-
-        print(
-            "FALLBACK FILE SIZE:",
-            file_name,
-            file_size,
-            "bytes"
-        )
-
-        return file_size
+        return int(size * multipliers[unit])
 
     return None
 
@@ -1084,15 +1057,12 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
-    # Get each file size from Supabase.
+    # Get each file size from Database.
     movie_sizes = {}
 
     for movie in movies:
         movie_id = movie.get("id")
-        movie_sizes[movie_id] = get_file_size_bytes(
-            movie,
-            poster_caption
-        )
+        movie_sizes[movie_id] = get_file_size_bytes(movie)
 
     # Sort by actual file size.
     sorted_movies = sorted(
@@ -1336,20 +1306,20 @@ def index_movie_file(message):
     if document:
         file_id = document.get("file_id")
         file_name = document.get("file_name", "")
-        file_size = document.get("file_size") or 0
         file_type = "document"
+        file_size = document.get("file_size") or 0
 
     elif video:
         file_id = video.get("file_id")
         file_name = video.get("file_name", "")
-        file_size = video.get("file_size") or 0
         file_type = "video"
+        file_size = video.get("file_size") or 0
 
     elif photos:
         file_id = photos[-1].get("file_id")
-        file_size = photos[-1].get("file_size") or 0
         file_type = "photo"
         file_name = extract_poster_title(caption)
+        file_size = photos[-1].get("file_size") or 0
 
     else:
         print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
@@ -1391,11 +1361,11 @@ def index_movie_file(message):
 
 def send_delivery_notice(user_id):
     notice = (
-        "⚡📥 <b>Please forward the file as soon as possible!</b>\n\n"
+        "⚡📥 **Please forward the file as soon as possible!**\n\n"
         "⏳ The file will be automatically deleted after 5 minutes.\n\n"
         "🔄 If you need the file again, click the button in the channel.\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        "⚡📥 <b>ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!</b>\n\n"
+        "⚡📥 **ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!**\n\n"
         "⏳ 5 ನಿಮಿಷಗಳ ನಂತರ ಫೈಲ್ ಆಟೋಮ್ಯಾಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
         "🔄 ಮತ್ತೆ ಫೈಲ್ ಬೇಕಾದರೆ ಚಾನೆಲ್‌ನಲ್ಲಿ ಕ್ಲಿಕ್ ಮಾಡಿ.\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
