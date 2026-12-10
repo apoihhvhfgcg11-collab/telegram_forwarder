@@ -22,17 +22,11 @@ DESTINATION_IDS = [
     int(os.environ["CHANNEL_4_ID"])
 ]
 
-# Private source channel containing original movie files
 SOURCE_MOVIE_CHANNEL_ID = int(
-    os.environ.get(
-        "SOURCE_MOVIE_CHANNEL_ID",
-        "-1006026282209"
-    )
+    os.environ.get("SOURCE_MOVIE_CHANNEL_ID", "-1006026282209")
 )
 
-# Channel where users send join requests
 MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
-
 POSTER_CHANNEL_ID = int(os.environ["POSTER_CHANNEL_ID"])
 ADMIN_ID = int(os.environ["ADMIN_ID"])
 
@@ -54,9 +48,7 @@ else:
     )
     SUPABASE_URL = DEFAULT_SUPABASE_URL
 
-SUPABASE_KEY = os.environ[
-    "SUPABASE_SERVICE_ROLE_KEY"
-].strip()
+SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
 
 BOT_USERNAME = os.environ.get(
     "BOT_USERNAME", "im_love_bot_bot"
@@ -510,13 +502,41 @@ def save_pending_download(user_id, movie_id):
         return False
 
 
+def update_pending_join_message(user_id, chat_id, message_id):
+    try:
+        response = requests.patch(
+            f"{SUPABASE_URL}/rest/v1/pending_downloads",
+            headers=HEADERS,
+            params={
+                "user_id": f"eq.{user_id}"
+            },
+            json={
+                "join_chat_id": int(chat_id),
+                "join_message_id": int(message_id)
+            },
+            timeout=30
+        )
+
+        print(
+            "JOIN MESSAGE ID SAVE:",
+            response.status_code,
+            response.text
+        )
+
+        return response.status_code in (200, 204)
+
+    except Exception as error:
+        print("JOIN MESSAGE SAVE ERROR:", error)
+        return False
+
+
 def get_pending_download(user_id):
     try:
         response = requests.get(
             f"{SUPABASE_URL}/rest/v1/pending_downloads",
             headers=HEADERS,
             params={
-                "select": "user_id,movie_id,created_at",
+                "select": "user_id,movie_id,created_at,join_message_id,join_chat_id",
                 "user_id": f"eq.{user_id}",
                 "limit": "1"
             },
@@ -565,6 +585,103 @@ def delete_pending_download(user_id):
 
     except Exception as error:
         print("PENDING DELETE ERROR:", error)
+        return False
+
+
+# --------------------------------
+# ONE-TIME REQUEST TRACKING
+# --------------------------------
+
+def has_user_requested_once(user_id):
+    try:
+        response = requests.get(
+            f"{SUPABASE_URL}/rest/v1/user_request_once",
+            headers=HEADERS,
+            params={
+                "select": "user_id",
+                "user_id": f"eq.{user_id}",
+                "limit": "1"
+            },
+            timeout=30
+        )
+
+        print(
+            "ONE-TIME REQUEST CHECK:",
+            user_id,
+            response.status_code,
+            response.text
+        )
+
+        if response.status_code != 200:
+            return None
+
+        return len(response.json()) > 0
+
+    except Exception as error:
+        print("ONE-TIME REQUEST CHECK ERROR:", error)
+        return None
+
+
+def save_user_request_once(user_id):
+    try:
+        response = requests.post(
+            f"{SUPABASE_URL}/rest/v1/user_request_once",
+            headers={
+                **HEADERS,
+                "Prefer": "resolution=ignore-duplicates,return=representation"
+            },
+            params={
+                "on_conflict": "user_id"
+            },
+            json={
+                "user_id": int(user_id)
+            },
+            timeout=30
+        )
+
+        print(
+            "ONE-TIME REQUEST SAVE:",
+            user_id,
+            response.status_code,
+            response.text
+        )
+
+        if response.status_code not in (200, 201):
+            return False
+
+        try:
+            rows = response.json()
+            return isinstance(rows, list) and len(rows) > 0
+        except Exception:
+            return False
+
+    except Exception as error:
+        print("ONE-TIME REQUEST SAVE ERROR:", error)
+        return False
+
+
+def delete_user_request_once(user_id):
+    try:
+        response = requests.delete(
+            f"{SUPABASE_URL}/rest/v1/user_request_once",
+            headers=HEADERS,
+            params={
+                "user_id": f"eq.{user_id}"
+            },
+            timeout=30
+        )
+
+        print(
+            "ONE-TIME REQUEST ROLLBACK:",
+            user_id,
+            response.status_code,
+            response.text
+        )
+
+        return response.status_code in (200, 204)
+
+    except Exception as error:
+        print("ONE-TIME REQUEST ROLLBACK ERROR:", error)
         return False
 
 
@@ -740,8 +857,6 @@ def deliver_movie_to_user(user_id, movie):
         )
         return False
 
-    # Copy original message without a forwarded-from header.
-    # Original filename, caption and media are retained.
     result = telegram("copyMessage", {
         "chat_id": user_id,
         "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
@@ -763,7 +878,6 @@ def deliver_movie_to_user(user_id, movie):
         "result", {}
     ).get("message_id")
 
-    # Delete copied file after five minutes.
     if copied_message_id:
         schedule_delete(user_id, copied_message_id)
 
@@ -776,7 +890,6 @@ def deliver_movie_to_user(user_id, movie):
         copied_message_id
     )
 
-    # Send notice immediately after the file.
     send_delivery_notice(user_id)
 
     return True
@@ -833,34 +946,31 @@ def handle_start(message):
         })
         return
 
-    # Check whether user has already joined.
-    membership = check_user_membership(user_id)
+    # Check whether this user has already used the one-time request.
+    already_requested = has_user_requested_once(user_id)
 
-    if membership is None:
+    if already_requested is None:
         telegram("sendMessage", {
             "chat_id": chat_id,
-            "text": (
-                "❌ Membership check ಮಾಡಲು ಆಗಲಿಲ್ಲ.\n"
-                "ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
-            )
+            "text": "❌ Database check ಮಾಡಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
         })
         return
 
-    # Already joined: send file directly.
-    if membership is True:
-        print("USER ALREADY JOINED:", user_id)
-
-        delivered = deliver_movie_to_user(
-            user_id,
-            movie
+    # Previously requested users get the movie directly.
+    if already_requested:
+        print(
+            "USER ALREADY USED REQUEST BUTTON. DIRECT DELIVERY:",
+            user_id
         )
+
+        delivered = deliver_movie_to_user(user_id, movie)
 
         if delivered:
             delete_pending_download(user_id)
 
         return
 
-    # New user: save pending movie and show join request button.
+    # Save selected movie before showing the first request button.
     saved = save_pending_download(user_id, movie_id)
 
     if not saved:
@@ -872,14 +982,27 @@ def handle_start(message):
         })
         return
 
+    # Reserve the one-time request for this user.
+    claimed = save_user_request_once(user_id)
+
+    if not claimed:
+        print(
+            "ONE-TIME REQUEST COULD NOT BE CLAIMED:",
+            user_id
+        )
+
+        telegram("sendMessage", {
+            "chat_id": chat_id,
+            "text": "❌ Request ಉಳಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+        })
+        return
+
     print(
-        "MOVIE SELECTION SAVED:",
+        "FIRST REQUEST BUTTON:",
         "USER:",
         user_id,
         "MOVIE:",
-        movie_id,
-        "NAME:",
-        movie.get("movie_name")
+        movie_id
     )
 
     join_message = telegram("sendMessage", {
@@ -887,10 +1010,10 @@ def handle_start(message):
         "text": (
             "🎬 MOVIE FILE REQUEST\n\n"
             "👇 Click the button below and send Join Request.\n"
-            "After approval, your movie file will arrive automatically.\n\n"
+            "Your movie file will arrive immediately after your request.\n\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
             "👇 ಕೆಳಗಿನ ಬಟನ್ ಕ್ಲಿಕ್ ಮಾಡಿ Join Request ಕಳುಹಿಸಿ.\n"
-            "Approve ಆದ ತಕ್ಷಣ ನಿಮ್ಮ Movie ಫೈಲ್ ಬರುತ್ತದೆ."
+            "Request ಬಂದ ತಕ್ಷಣ ನಿಮ್ಮ Movie ಫೈಲ್ ಬರುತ್ತದೆ."
         ),
         "reply_markup": {
             "inline_keyboard": [[
@@ -902,12 +1025,37 @@ def handle_start(message):
         }
     })
 
-    # Delete join instruction after five minutes.
-    schedule_delete_result(join_message, chat_id)
+    if not join_message.get("ok"):
+        print("JOIN MESSAGE SEND FAILED:", join_message)
+
+        delete_user_request_once(user_id)
+        delete_pending_download(user_id)
+
+        send_admin(
+            "❌ Request Button ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
+            f"User ID: {user_id}\n"
+            f"Error: {join_message}"
+        )
+        return
+
+    join_message_id = join_message.get(
+        "result", {}
+    ).get("message_id")
+
+    if join_message_id:
+        update_pending_join_message(
+            user_id,
+            chat_id,
+            join_message_id
+        )
+
+        # Backup deletion after five minutes if no request arrives.
+        schedule_delete(chat_id, join_message_id)
 
 
 # --------------------------------
-# AUTO APPROVE + SEND MOVIE
+# JOIN REQUEST: DELETE MESSAGE + SEND FILE
+# NO AUTO APPROVAL
 # --------------------------------
 
 def handle_join_request(join_request):
@@ -944,10 +1092,30 @@ def handle_join_request(join_request):
 
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ, ಆದರೆ Pending Movie ಸಿಗಲಿಲ್ಲ.\n"
-            f"User ID: {user_id}\n"
-            "Download ಬಟನ್ ಒತ್ತಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+            f"User ID: {user_id}"
         )
         return
+
+    # Delete the request instruction immediately after the join request.
+    join_chat_id = pending.get("join_chat_id")
+    join_message_id = pending.get("join_message_id")
+
+    if join_chat_id and join_message_id:
+        print(
+            "DELETING REQUEST MESSAGE:",
+            join_chat_id,
+            join_message_id
+        )
+
+        delete_telegram_message(
+            join_chat_id,
+            join_message_id
+        )
+    else:
+        print(
+            "REQUEST MESSAGE ID NOT FOUND:",
+            user_id
+        )
 
     movie_id = pending.get("movie_id")
 
@@ -984,25 +1152,9 @@ def handle_join_request(join_request):
         movie.get("source_message_id")
     )
 
-    # Approve join request.
-    approval = telegram("approveChatJoinRequest", {
-        "chat_id": MOVIE_CHANNEL_ID,
-        "user_id": user_id
-    })
-
-    if not approval.get("ok"):
-        print("APPROVAL FAILED:", approval)
-
-        send_admin(
-            "❌ Join Request Approve ಆಗಲಿಲ್ಲ.\n"
-            f"User ID: {user_id}\n"
-            + str(approval)
-        )
-        return
-
-    print("JOIN REQUEST APPROVED:", user_id)
-
-    # Send the original movie message to user's private bot chat.
+    # IMPORTANT:
+    # Do not approve the join request.
+    # Send the movie immediately even while the request is pending.
     delivered = deliver_movie_to_user(user_id, movie)
 
     if delivered:
@@ -1011,7 +1163,8 @@ def handle_join_request(join_request):
         send_admin(
             "✅ Movie ಕಳುಹಿಸಲಾಗಿದೆ!\n"
             f"Movie: {movie['movie_name']}\n"
-            f"User ID: {user_id}"
+            f"User ID: {user_id}\n"
+            "Join Request ಅನ್ನು Bot approve ಮಾಡಿಲ್ಲ."
         )
     else:
         print(
