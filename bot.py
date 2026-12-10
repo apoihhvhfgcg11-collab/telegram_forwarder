@@ -2,6 +2,8 @@ import os
 import re
 import hashlib
 import requests
+import time
+import secrets
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
@@ -38,6 +40,12 @@ HEADERS = {
     "Authorization": f"Bearer {SUPABASE_KEY}",
     "Content-Type": "application/json"
 }
+
+# Temporary download records
+DOWNLOAD_TOKENS = {}
+PENDING_DOWNLOADS = {}
+
+BOT_USERNAME = os.environ.get("BOT_USERNAME", "").lstrip("@")
 
 
 # --------------------------------
@@ -130,9 +138,9 @@ def normalize(name):
     name = clean_name(name).lower()
     name = transliterate(name)
 
+    # Ignore all punctuation and special symbols
     name = re.sub(r"[^a-z0-9]", "", name)
 
-    # Simplify long vowels
     name = re.sub(r"([aeiou])\1+", r"\1", name)
 
     return name
@@ -148,7 +156,6 @@ def names_match(typed_name, file_name):
     if a == b:
         return True
 
-    # Allow a typed title to match a longer filename.
     if len(a) >= 4 and (a in b or b in a):
         return True
 
@@ -182,6 +189,21 @@ def send_admin(text):
         "chat_id": ADMIN_ID,
         "text": text
     })
+
+
+def get_bot_username():
+    global BOT_USERNAME
+
+    if BOT_USERNAME:
+        return BOT_USERNAME
+
+    result = telegram("getMe", {})
+
+    if result.get("ok"):
+        BOT_USERNAME = result["result"]["username"]
+        return BOT_USERNAME
+
+    return None
 
 
 # --------------------------------
@@ -219,16 +241,13 @@ def save_movie(movie_name, file_id, file_type):
 
     movies = get_movies()
 
-    # Update exact existing title
     for movie in movies:
         if normalize(movie.get("movie_name")) == normalize(movie_name):
 
             response = requests.patch(
                 f"{SUPABASE_URL}/rest/v1/movie_files",
                 headers=HEADERS,
-                params={
-                    "id": f"eq.{movie['id']}"
-                },
+                params={"id": f"eq.{movie['id']}"},
                 json={
                     "movie_name": movie_name,
                     "file_id": file_id,
@@ -240,7 +259,6 @@ def save_movie(movie_name, file_id, file_type):
             print("Movie updated:", response.text)
             return response.status_code in (200, 204)
 
-    # Insert new movie
     response = requests.post(
         f"{SUPABASE_URL}/rest/v1/movie_files",
         headers=HEADERS,
@@ -272,33 +290,29 @@ def find_movie(typed_name):
         return matches[0]
 
     if len(matches) > 1:
+        exact_matches = [
+            movie for movie in matches
+            if normalize(movie.get("movie_name")) ==
+               normalize(typed_name)
+        ]
+
+        if len(exact_matches) == 1:
+            return exact_matches[0]
+
         print("Multiple movie matches:", typed_name)
-        return None
 
     return None
 
 
 # --------------------------------
-# DOWNLOAD BUTTONS
+# POSTER BUTTON
 # --------------------------------
 
 def get_buttons():
     return {
         "inline_keyboard": [
             [{
-                "text": "🔻400MB Download",
-                "callback_data": "download_movie"
-            }],
-            [{
-                "text": "🔻700MB Download",
-                "callback_data": "download_movie"
-            }],
-            [{
-                "text": "🔻1.2GB 720P Download",
-                "callback_data": "download_movie"
-            }],
-            [{
-                "text": "🔻2.5GB 1080P Download",
+                "text": "📥 Download",
                 "callback_data": "download_movie"
             }]
         ]
@@ -336,12 +350,12 @@ def publish_poster(message):
 
     if result.get("ok"):
         send_admin(
-            "✅ ಪೋಸ್ಟರ್ ಪ್ರತ್ಯೇಕ Movie Channel ಗೆ ಹೋಗಿದೆ!\n"
+            "✅ Poster Channel ಗೆ ಹೋಗಿದೆ!\n"
             + clean_name(caption)
         )
     else:
         send_admin(
-            "❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n"
+            "❌ Poster ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n"
             + str(result)
         )
 
@@ -386,12 +400,11 @@ def index_movie_file(message):
 
 
 # --------------------------------
-# DOWNLOAD BUTTON CALLBACK
+# DOWNLOAD CALLBACK
 # --------------------------------
 
 def handle_download(callback):
     callback_id = callback.get("id")
-    user_id = callback.get("from", {}).get("id")
 
     message = callback.get("message", {})
     caption = message.get("caption", "").strip()
@@ -404,9 +417,7 @@ def handle_download(callback):
         })
         return
 
-    movie_name = clean_name(caption)
-
-    movie = find_movie(movie_name)
+    movie = find_movie(caption)
 
     if not movie:
         telegram("answerCallbackQuery", {
@@ -416,10 +427,172 @@ def handle_download(callback):
         })
         return
 
+    username = get_bot_username()
+
+    if not username:
+        telegram("answerCallbackQuery", {
+            "callback_query_id": callback_id,
+            "text": "Bot Username ಸಿಗಲಿಲ್ಲ.",
+            "show_alert": True
+        })
+        return
+
+    token = secrets.token_urlsafe(12)
+
+    DOWNLOAD_TOKENS[token] = {
+        "movie": movie,
+        "created": time.time()
+    }
+
+    # Remove expired tokens
+    for old_token in list(DOWNLOAD_TOKENS):
+        if time.time() - DOWNLOAD_TOKENS[old_token]["created"] > 1800:
+            DOWNLOAD_TOKENS.pop(old_token, None)
+
+    bot_link = f"https://t.me/{username}?start=dl_{token}"
+
     telegram("answerCallbackQuery", {
         "callback_query_id": callback_id,
-        "text": "ಫೈಲ್ ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ..."
+        "url": bot_link
     })
+
+
+# --------------------------------
+# CREATE JOIN REQUEST LINK
+# --------------------------------
+
+def create_join_request_link(user_id):
+    result = telegram("createChatInviteLink", {
+        "chat_id": MOVIE_CHANNEL_ID,
+        "name": f"download_{user_id}",
+        "creates_join_request": True,
+        "expire_date": int(time.time()) + 900
+    })
+
+    if not result.get("ok"):
+        print("JOIN LINK ERROR:", result)
+        return None
+
+    return result["result"]["invite_link"]
+
+
+# --------------------------------
+# START COMMAND
+# --------------------------------
+
+def handle_start(message):
+    user_id = message.get("from", {}).get("id")
+    chat_id = message.get("chat", {}).get("id")
+    text = message.get("text", "")
+
+    parts = text.split(maxsplit=1)
+
+    if len(parts) > 1 and parts[1].startswith("dl_"):
+        token = parts[1][3:]
+
+        token_data = DOWNLOAD_TOKENS.pop(token, None)
+
+        if not token_data:
+            telegram("sendMessage", {
+                "chat_id": chat_id,
+                "text": "❌ Download Link Expired. ಮತ್ತೆ Poster ನಲ್ಲಿ Download ಒತ್ತಿ."
+            })
+            return
+
+        if time.time() - token_data["created"] > 1800:
+            telegram("sendMessage", {
+                "chat_id": chat_id,
+                "text": "❌ Link Expired. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+            })
+            return
+
+        movie = token_data["movie"]
+
+        invite_link = create_join_request_link(user_id)
+
+        if not invite_link:
+            telegram("sendMessage", {
+                "chat_id": chat_id,
+                "text": "❌ Join Request Link ರಚಿಸಲು ಆಗಲಿಲ್ಲ. Admin ಗೆ ತಿಳಿಸಲಾಗಿದೆ."
+            })
+            return
+
+        PENDING_DOWNLOADS[user_id] = {
+            "movie": movie,
+            "invite_link": invite_link,
+            "created": time.time()
+        }
+
+        telegram("sendMessage", {
+            "chat_id": chat_id,
+            "text": (
+                "🎬 Movie: " + movie["movie_name"] +
+                "\n\n📥 ಕೆಳಗಿನ Join Request ಬಟನ್ ಒತ್ತಿ.\n"
+                "Request ಕಳುಹಿಸಿದ ತಕ್ಷಣ Movie ಫೈಲ್ ಬರುತ್ತದೆ."
+            ),
+            "reply_markup": {
+                "inline_keyboard": [[
+                    {
+                        "text": "🙋 Join Request",
+                        "url": invite_link
+                    }
+                ]]
+            }
+        })
+
+        return
+
+    telegram("sendMessage", {
+        "chat_id": chat_id,
+        "text": "Welcome! Movie Download Bot is Ready."
+    })
+
+
+# --------------------------------
+# JOIN REQUEST RECEIVED
+# --------------------------------
+
+def handle_join_request(join_request):
+    chat_id = join_request.get("chat", {}).get("id")
+    user = join_request.get("from", {})
+    user_id = user.get("id")
+
+    user_chat_id = join_request.get("user_chat_id", user_id)
+
+    if chat_id != MOVIE_CHANNEL_ID:
+        return
+
+    pending = PENDING_DOWNLOADS.get(user_id)
+
+    if not pending:
+        print("No pending movie for join request:", user_id)
+        return
+
+    request_link = join_request.get("invite_link", {}).get("invite_link")
+
+    if request_link and request_link != pending.get("invite_link"):
+        print("Join request link mismatch:", user_id)
+        return
+
+    # Remove expired pending requests
+    if time.time() - pending["created"] > 1800:
+        PENDING_DOWNLOADS.pop(user_id, None)
+        print("Pending download expired:", user_id)
+        return
+
+    movie = pending["movie"]
+
+    # Automatically approve the join request
+    approved = telegram("approveChatJoinRequest", {
+        "chat_id": MOVIE_CHANNEL_ID,
+        "user_id": user_id
+    })
+
+    if not approved.get("ok"):
+        print("APPROVAL ERROR:", approved)
+        return
+
+    PENDING_DOWNLOADS.pop(user_id, None)
 
     if movie.get("file_type") == "video":
         method = "sendVideo"
@@ -429,15 +602,22 @@ def handle_download(callback):
         file_field = "document"
 
     result = telegram(method, {
-        "chat_id": user_id,
+        "chat_id": user_chat_id,
         file_field: movie["file_id"]
     })
 
     if not result.get("ok"):
         print("DELIVERY ERROR:", result)
 
-        if "chat not found" in str(result).lower():
-            print("User needs to start the bot first.")
+        # Try the user's normal Telegram ID
+        if user_chat_id != user_id:
+            telegram(method, {
+                "chat_id": user_id,
+                file_field: movie["file_id"]
+            })
+
+    else:
+        print("MOVIE DELIVERED:", movie["movie_name"], user_id)
 
 
 # --------------------------------
@@ -461,6 +641,13 @@ def webhook():
 
     data = request.get_json(silent=True) or {}
 
+    # JOIN REQUEST
+    join_request = data.get("chat_join_request")
+
+    if join_request:
+        handle_join_request(join_request)
+        return jsonify({"ok": True})
+
     # BUTTON CLICK
     callback = data.get("callback_query")
 
@@ -479,13 +666,9 @@ def webhook():
         text = message.get("text", "")
 
         if text.startswith("/start"):
-            telegram("sendMessage", {
-                "chat_id": message["chat"]["id"],
-                "text": "Welcome! Movie Download Bot is Ready."
-            })
+            handle_start(message)
             return jsonify({"ok": True})
 
-        # Only admin can publish posters
         if user_id == ADMIN_ID and chat_type == "private":
             if message.get("photo"):
                 publish_poster(message)
@@ -503,7 +686,7 @@ def webhook():
             index_movie_file(channel_post)
             return jsonify({"ok": True})
 
-        # OLD FORWARD SYSTEM: CHANNEL 1 TO 3 DESTINATIONS
+        # OLD FORWARD SYSTEM
         if source_id == CHANNEL_1_ID:
 
             message_id = channel_post.get("message_id")
@@ -537,7 +720,8 @@ if __name__ == "__main__":
                 "allowed_updates": [
                     "message",
                     "channel_post",
-                    "callback_query"
+                    "callback_query",
+                    "chat_join_request"
                 ]
             },
             timeout=30
