@@ -300,14 +300,12 @@ def remove_movie_details(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    # Remove @username tags wherever they occur.
     name = re.sub(
         r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
         " ",
         name
     )
 
-    # Remove video extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         " ",
@@ -315,21 +313,18 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove channel/group tags.
     name = re.sub(
         r"(?i)\b[a-z0-9_.]+\s+file\s+group\b",
         " ",
         name
     )
 
-    # Remove year in brackets.
     name = re.sub(
         r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
         " ",
         name
     )
 
-    # Remove file sizes.
     name = re.sub(
         r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb)\b",
         " ",
@@ -337,7 +332,6 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove technical tags and language tags.
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
@@ -354,10 +348,8 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove years.
     name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
-    # Convert punctuation, symbols and emojis into spaces.
     cleaned = []
 
     for ch in name:
@@ -369,8 +361,6 @@ def remove_movie_details(name):
             cleaned.append(" ")
 
     name = re.sub(r"\s+", " ", "".join(cleaned)).strip()
-
-    # Remove a stray standalone V at the end of noisy filenames.
     name = re.sub(r"\s+v$", "", name, flags=re.IGNORECASE).strip()
 
     return name
@@ -384,19 +374,15 @@ def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
-    # Kannada / English spelling normalization.
     name = re.sub(r"c(?=[aou])", "k", name)
     name = re.sub(r"c(?=[ei])", "s", name)
     name = name.replace("ph", "f")
     name = name.replace("v", "w")
-
-    # Ignore all remaining punctuation and symbols.
     name = re.sub(r"[^a-z0-9]+", " ", name)
 
     words = []
 
     for word in name.split():
-        # Normalize repeated vowels.
         word = re.sub(r"([aeiou])\1+", r"\1", word)
         words.append(word)
 
@@ -410,19 +396,15 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    # Exact normalized title match.
     if a == b:
         return True
 
-    # Ignore spaces, dots, symbols and separators.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
     if compact_a and compact_a == compact_b:
         return True
 
-    # Allow a complete multi-word movie title to appear as a
-    # separate phrase inside a filename containing extra tags.
     words_a = a.split()
     words_b = b.split()
 
@@ -681,7 +663,7 @@ def get_movies():
                     "Range": f"{offset}-{offset + page_size - 1}"
                 },
                 params={
-                    "select": "id,movie_name,file_id,file_type,source_message_id",
+                    "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
                     "order": "id.asc"
                 },
                 timeout=30
@@ -722,7 +704,7 @@ def get_movie_by_id(movie_id):
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type,source_message_id",
+                "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
                 "id": f"eq.{movie_id}",
                 "limit": "1"
             },
@@ -745,7 +727,7 @@ def get_movie_by_id(movie_id):
 # SAVE EVERY SOURCE POST SEPARATELY
 # --------------------------------
 
-def save_movie(movie_name, file_id, file_type, source_message_id):
+def save_movie(movie_name, file_id, file_type, source_message_id, file_size=None):
     movie_name = clean_name(movie_name)
 
     if not movie_name:
@@ -771,7 +753,8 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
         "movie_name": movie_name,
         "file_id": file_id,
         "file_type": file_type,
-        "source_message_id": source_message_id
+        "source_message_id": source_message_id,
+        "file_size": int(file_size) if file_size is not None else None
     }
 
     if existing:
@@ -1002,7 +985,7 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE - REAL TELEGRAM FILE SIZE
+# FILE SIZE - STORED TELEGRAM FILE SIZE
 # --------------------------------
 
 FILE_SIZE_CACHE = {}
@@ -1012,6 +995,30 @@ def get_file_size_bytes(movie):
     if isinstance(movie, dict):
         file_id = movie.get("file_id")
         file_name = movie.get("movie_name", "")
+
+        # First use the size stored in Supabase.
+        stored_size = movie.get("file_size")
+
+        if stored_size is not None:
+            try:
+                stored_size = int(stored_size)
+
+                if stored_size > 0:
+                    if file_id:
+                        FILE_SIZE_CACHE[file_id] = stored_size
+
+                    print(
+                        "STORED FILE SIZE:",
+                        file_name,
+                        stored_size,
+                        "bytes"
+                    )
+
+                    return stored_size
+
+            except (TypeError, ValueError):
+                print("INVALID STORED FILE SIZE:", stored_size)
+
     else:
         file_id = None
         file_name = str(movie or "")
@@ -1019,6 +1026,7 @@ def get_file_size_bytes(movie):
     if file_id and file_id in FILE_SIZE_CACHE:
         return FILE_SIZE_CACHE[file_id]
 
+    # Fallback to Telegram getFile.
     if file_id:
         try:
             response = requests.get(
@@ -1050,6 +1058,7 @@ def get_file_size_bytes(movie):
         except Exception as error:
             print("FILE SIZE LOOKUP ERROR:", error)
 
+    # Last fallback: extract size from filename if present.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
         file_name,
@@ -1135,7 +1144,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
         if not movie_id:
             continue
 
-        # Clean symbols, emojis and usernames from visible title.
         display_title = remove_movie_details(
             poster_movie_name or movie.get("movie_name") or "Movie"
         )
@@ -1148,7 +1156,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
         if file_size is not None:
             size_mb = file_size / (1024 * 1024)
-            size_text = f"{size_mb:.2f} MB"
+            size_text = f"{size_mb:.0f}MB"
 
         suffix_parts = []
 
@@ -1351,22 +1359,26 @@ def index_movie_file(message):
     file_id = None
     file_type = None
     file_name = ""
+    file_size = None
     caption = message.get("caption", "").strip()
 
     if document:
         file_id = document.get("file_id")
         file_name = document.get("file_name", "")
         file_type = "document"
+        file_size = document.get("file_size")
 
     elif video:
         file_id = video.get("file_id")
         file_name = video.get("file_name", "")
         file_type = "video"
+        file_size = video.get("file_size")
 
     elif photos:
         file_id = photos[-1].get("file_id")
         file_type = "photo"
         file_name = extract_poster_title(caption)
+        file_size = photos[-1].get("file_size")
 
     else:
         print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
@@ -1381,12 +1393,14 @@ def index_movie_file(message):
     source_message_id = message.get("message_id")
 
     print("CLEAN MOVIE TITLE:", movie_name)
+    print("SOURCE FILE SIZE:", file_size)
 
     success = save_movie(
         movie_name,
         file_id,
         file_type,
-        source_message_id
+        source_message_id,
+        file_size
     )
 
     print(
@@ -1394,6 +1408,8 @@ def index_movie_file(message):
         movie_name,
         file_type,
         source_message_id,
+        "FILE SIZE:",
+        file_size,
         success
     )
 
