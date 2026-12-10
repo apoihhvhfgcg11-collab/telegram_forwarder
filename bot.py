@@ -153,11 +153,6 @@ def schedule_delete_result(result, chat_id):
 # --------------------------------
 
 def cleanup_expired_join_messages():
-    """
-    5 ನಿಮಿಷ ಮೀರಿದ Join Request ಮೆಸೇಜ್‌ಗಳನ್ನು
-    Database‌ನ created_at ಆಧಾರದಲ್ಲಿ ಪರಿಶೀಲಿಸಿ Delete ಮಾಡುವುದು.
-    """
-
     try:
         cutoff = (
             datetime.now(timezone.utc)
@@ -198,7 +193,6 @@ def cleanup_expired_join_messages():
                 )
                 delete_telegram_message(chat_id, message_id)
 
-                # Expired pending row ತೆಗೆದುಹಾಕುವುದು.
                 requests.delete(
                     f"{SUPABASE_URL}/rest/v1/pending_downloads",
                     headers=HEADERS,
@@ -323,6 +317,42 @@ def names_match(typed_name, file_name):
         return True
 
     return False
+
+
+# --------------------------------
+# MOVIE TITLE GROUP MATCHING
+# --------------------------------
+
+def movie_title_key(name):
+    name = clean_name(name).lower()
+    name = transliterate(name)
+
+    # Punctuation and separators become spaces
+    name = re.sub(r"[^a-z0-9]+", " ", name)
+
+    # Remove file sizes
+    name = re.sub(
+        r"\b\d+(?:\.\d+)?\s*(?:mb|gb|kb)\b",
+        " ",
+        name
+    )
+
+    # Remove quality, codec and source tags
+    name = re.sub(
+        r"\b(?:"
+        r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
+        r"hdrip|brrip|bdrip|webrip|webdl|bluray|"
+        r"hdtv|dvdrip|hdr|hevc|x264|x265|h264|h265|"
+        r"aac|ddp|dts|proper|repack|uncut|"
+        r"amzn|nf|sunxt|zee5|hotstar"
+        r")\b",
+        " ",
+        name
+    )
+
+    name = re.sub(r"\s+", " ", name).strip()
+
+    return normalize(name)
 
 
 # --------------------------------
@@ -634,10 +664,6 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
         print("DATABASE LOOKUP FAILED.")
         return False
 
-    # Telegram ಅದೇ Channel Post ಅನ್ನು ಮತ್ತೆ ಕಳುಹಿಸಿದರೆ
-    # ಅದೇ source_message_id ಇರುವ record ಮಾತ್ರ update ಆಗುತ್ತದೆ.
-    # ಒಂದೇ ಹೆಸರಿನ ಬೇರೆ ಫೈಲ್‌ಗಳನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ಉಳಿಸಲಾಗುತ್ತದೆ.
-
     existing = None
 
     for movie in movies:
@@ -667,7 +693,6 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
             print("MOVIE UPDATE ERROR:", error)
             return False
 
-    # ಹೊಸ Source Message ಎಂದರೆ ಹೊಸ Database Record.
     try:
         response = requests.post(
             f"{SUPABASE_URL}/rest/v1/movie_files",
@@ -892,7 +917,6 @@ def get_buttons(movies):
 
         button_text = "🎬 " + movie_name
 
-        # Telegram Button Text 64 characters ಮಿತಿ.
         if len(button_text) > 64:
             button_text = button_text[:61] + "..."
 
@@ -1034,53 +1058,137 @@ def send_delivery_notice(user_id):
     schedule_delete_result(result, user_id)
 
 
+# --------------------------------
+# SEND ALL MATCHING MOVIE FILES
+# --------------------------------
+
 def deliver_movie_to_user(user_id, movie):
-    source_message_id = movie.get("source_message_id")
-    movie_name = movie.get("movie_name", "Movie")
+    selected_name = movie_title_key(movie.get("movie_name", ""))
 
-    if not source_message_id:
-        print("DELIVERY FAILED: SOURCE MESSAGE ID MISSING:", movie_name)
-
-        send_admin(
-            "❌ ಈ Movie ಗೆ Original Channel Message ID ಇಲ್ಲ.\n"
-            f"Movie: {movie_name}\n\n"
-            "ದಯವಿಟ್ಟು ಆ Movie ಫೈಲ್ ಅನ್ನು Source Movie Channel ಗೆ ಮತ್ತೆ Post ಮಾಡಿ."
-        )
+    if not selected_name:
+        print("DELIVERY FAILED: MOVIE NAME MISSING")
         return False
 
-    result = telegram("copyMessage", {
-        "chat_id": user_id,
-        "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
-        "message_id": source_message_id
-    })
+    all_movies = get_movies()
 
-    if not result.get("ok"):
-        print("COPY MOVIE FAILED:", result)
-
-        send_admin(
-            "❌ Original Movie ಫೈಲ್ Copy ಆಗಲಿಲ್ಲ.\n"
-            f"Movie: {movie_name}\n"
-            f"User ID: {user_id}\n"
-            f"Error: {result}"
-        )
+    if all_movies is None:
+        send_admin("❌ Movie Database ಓದಲು ಆಗಲಿಲ್ಲ.")
         return False
 
-    copied_message_id = result.get("result", {}).get("message_id")
+    related_movies = []
 
-    if copied_message_id:
-        schedule_delete(user_id, copied_message_id)
+    for item in all_movies:
+        item_name = movie_title_key(item.get("movie_name", ""))
 
-    print(
-        "MOVIE COPIED SUCCESSFULLY:",
-        movie_name,
-        "TO USER:",
-        user_id,
-        "MESSAGE ID:",
-        copied_message_id
+        if not item_name:
+            continue
+
+        # Selected movie title and database title matching
+        if (
+            selected_name == item_name
+            or (len(selected_name) >= 4 and selected_name in item_name)
+            or (len(item_name) >= 4 and item_name in selected_name)
+        ):
+            related_movies.append(item)
+
+    if not related_movies:
+        related_movies = [movie]
+
+    # Avoid duplicate source messages
+    unique_movies = []
+    seen_source_ids = set()
+
+    for item in related_movies:
+        source_id = str(item.get("source_message_id") or "")
+
+        if not source_id or source_id in seen_source_ids:
+            continue
+
+        seen_source_ids.add(source_id)
+        unique_movies.append(item)
+
+    related_movies = unique_movies
+
+    related_movies.sort(
+        key=lambda item: (
+            int(item.get("source_message_id") or 0),
+            int(item.get("id") or 0)
+        )
     )
 
-    send_delivery_notice(user_id)
-    return True
+    print(
+        "RELATED MOVIE FILES:",
+        movie.get("movie_name"),
+        "TOTAL:",
+        len(related_movies),
+        [item.get("movie_name") for item in related_movies]
+    )
+
+    success_count = 0
+    failed_count = 0
+
+    for item in related_movies:
+        source_message_id = item.get("source_message_id")
+        movie_name = item.get("movie_name", "Movie")
+
+        if not source_message_id:
+            failed_count += 1
+            print("SOURCE MESSAGE ID MISSING:", movie_name)
+            continue
+
+        result = telegram("copyMessage", {
+            "chat_id": user_id,
+            "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
+            "message_id": source_message_id
+        })
+
+        if result.get("ok"):
+            copied_message_id = result.get(
+                "result", {}
+            ).get("message_id")
+
+            if copied_message_id:
+                schedule_delete(user_id, copied_message_id)
+
+            success_count += 1
+
+            print(
+                "MOVIE FILE SENT:",
+                movie_name,
+                "USER:",
+                user_id
+            )
+
+        else:
+            failed_count += 1
+
+            print(
+                "MOVIE FILE COPY FAILED:",
+                movie_name,
+                result
+            )
+
+        time.sleep(0.3)
+
+    if success_count > 0:
+        send_delivery_notice(user_id)
+
+    print(
+        "MOVIE DELIVERY COMPLETED:",
+        "SUCCESS:", success_count,
+        "FAILED:", failed_count
+    )
+
+    if failed_count > 0:
+        send_admin(
+            "⚠️ ಕೆಲವು Movie ಫೈಲ್‌ಗಳು ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
+            f"Movie: {movie.get('movie_name')}\n"
+            f"User ID: {user_id}\n"
+            f"ಯಶಸ್ವಿ: {success_count}\n"
+            f"ವಿಫಲ: {failed_count}"
+        )
+
+    return success_count > 0
 
 
 # --------------------------------
@@ -1195,7 +1303,6 @@ def handle_start(message):
     if join_message_id:
         update_pending_join_message(user_id, chat_id, join_message_id)
 
-        # 5 ನಿಮಿಷದ ನಂತರ Request ಮೆಸೇಜ್ Delete.
         schedule_delete(chat_id, join_message_id)
 
 
@@ -1298,12 +1405,6 @@ def home():
 def webhook():
     print("WEBHOOK REQUEST ARRIVED")
 
-    # Webhook ಬಂದಾಗಲೆಲ್ಲಾ 5 ನಿಮಿಷ ಮೀರಿದ Join ಮೆಸೇಜ್ ಪರಿಶೀಲನೆ.
-    try:
-        cleanup_expired_join_messages()
-    except Exception as error:
-        print("JOIN MESSAGE CLEANUP ERROR:", repr(error))
-
     secret = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token"
     )
@@ -1311,6 +1412,12 @@ def webhook():
     if secret != WEBHOOK_SECRET:
         print("WEBHOOK ERROR: SECRET TOKEN DOES NOT MATCH")
         return jsonify({"ok": False}), 403
+
+    # Webhook ಬಂದಾಗ 5 ನಿಮಿಷ ಮೀರಿದ Join ಮೆಸೇಜ್ ಪರಿಶೀಲನೆ.
+    try:
+        cleanup_expired_join_messages()
+    except Exception as error:
+        print("JOIN MESSAGE CLEANUP ERROR:", repr(error))
 
     data = request.get_json(silent=True) or {}
     print("WEBHOOK UPDATE RECEIVED. KEYS:", list(data.keys()))
