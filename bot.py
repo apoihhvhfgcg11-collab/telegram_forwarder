@@ -77,6 +77,7 @@ def telegram(method, payload):
             json=payload,
             timeout=60
         )
+
         try:
             result = response.json()
         except Exception:
@@ -91,13 +92,17 @@ def telegram(method, payload):
             result
         )
         return result
+
     except Exception as error:
         print("TELEGRAM REQUEST ERROR:", method, str(error))
         return {"ok": False, "description": str(error)}
 
 
 def send_admin(text):
-    return telegram("sendMessage", {"chat_id": ADMIN_ID, "text": text})
+    return telegram("sendMessage", {
+        "chat_id": ADMIN_ID,
+        "text": text
+    })
 
 
 # --------------------------------
@@ -107,12 +112,14 @@ def send_admin(text):
 def delete_telegram_message(chat_id, message_id):
     if not chat_id or not message_id:
         return
+
     try:
         result = telegram("deleteMessage", {
             "chat_id": chat_id,
             "message_id": message_id
         })
         print("AUTO DELETE RESULT:", chat_id, message_id, result)
+
     except Exception as error:
         print("AUTO DELETE ERROR:", error)
 
@@ -120,6 +127,7 @@ def delete_telegram_message(chat_id, message_id):
 def schedule_delete(chat_id, message_id):
     if not chat_id or not message_id:
         return
+
     timer = threading.Timer(
         AUTO_DELETE_SECONDS,
         delete_telegram_message,
@@ -173,18 +181,20 @@ def cleanup_expired_join_messages():
 
             if chat_id and message_id:
                 delete_telegram_message(chat_id, message_id)
+
                 requests.delete(
                     f"{SUPABASE_URL}/rest/v1/pending_downloads",
                     headers=HEADERS,
                     params={"user_id": f"eq.{user_id}"},
                     timeout=30
                 )
+
     except Exception as error:
         print("EXPIRED JOIN CLEANUP ERROR:", error)
 
 
 # --------------------------------
-# KANNADA / ENGLISH TITLE MATCHING
+# KANNADA / ENGLISH TRANSLITERATION
 # --------------------------------
 
 VOWELS = {
@@ -215,14 +225,17 @@ SIGNS = {
 
 
 def clean_name(name):
-    """Clean usernames, extensions and symbols without damaging Kannada letters."""
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
-    name = name.split("\n")[0].strip()
+    name = name.split("\n", 1)[0].strip()
 
-    # Remove Telegram usernames, e.g. @vhfgff and @Movies_file_group.
-    name = re.sub(r"(?<!\w)@[A-Za-z0-9_]{2,}", " ", name)
+    # Remove Telegram usernames.
+    name = re.sub(
+        r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
+        " ",
+        name
+    )
 
-    # Remove common video extensions.
+    # Remove file extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
@@ -230,12 +243,18 @@ def clean_name(name):
         flags=re.IGNORECASE
     )
 
-    # All punctuation and symbols become separators.
-    name = "".join(
-        " " if unicodedata.category(ch).startswith(("P", "S")) else ch
-        for ch in name
-    )
-    return re.sub(r"\s+", " ", name).strip()
+    # Symbols and punctuation become spaces.
+    cleaned = []
+
+    for ch in name:
+        category = unicodedata.category(ch)
+
+        if category.startswith(("L", "N", "M")):
+            cleaned.append(ch)
+        else:
+            cleaned.append(" ")
+
+    return re.sub(r"\s+", " ", "".join(cleaned)).strip()
 
 
 def transliterate(text):
@@ -247,20 +266,27 @@ def transliterate(text):
 
         if ch in VOWELS:
             result.append(VOWELS[ch])
+
         elif ch in CONSONANTS:
             value = CONSONANTS[ch]
+
             if i + 1 < len(text) and text[i + 1] == "್":
                 result.append(value)
                 i += 1
+
             elif i + 1 < len(text) and text[i + 1] in SIGNS:
                 result.append(value + SIGNS[text[i + 1]])
                 i += 1
+
             else:
                 result.append(value + "a")
+
         elif ch == "ಂ":
             result.append("n")
+
         elif ch == "ಃ":
             result.append("h")
+
         else:
             result.append(ch)
 
@@ -270,17 +296,21 @@ def transliterate(text):
 
 
 # --------------------------------
-# REMOVE FILE DETAILS AND GET TITLE
+# REMOVE FILE DETAILS
 # --------------------------------
 
 def remove_movie_details(name):
-    name = str(name or "").strip()
-    name = unicodedata.normalize("NFC", name)
-
-    # Use only the first line (movie filenames/captions may contain links below).
+    name = unicodedata.normalize("NFC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    # Remove common video extensions.
+    # Remove Telegram usernames.
+    name = re.sub(
+        r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
+        " ",
+        name
+    )
+
+    # Remove extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
@@ -288,24 +318,29 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove Telegram handles wherever they appear (e.g. @vhfgff).
-    name = re.sub(r"(?<![\w])@[A-Za-z0-9_]{2,}", " ", name)
-
-    # Remove channel branding phrases, but keep the actual movie title.
+    # Remove channel branding.
     name = re.sub(
         r"(?i)\b[a-z0-9_.]+\s+file\s+group\b",
         " ",
         name
     )
 
-    # Remove bracketed years, file sizes and common release metadata.
-    name = re.sub(r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]", " ", name)
+    # Remove bracketed years.
+    name = re.sub(
+        r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
+        " ",
+        name
+    )
+
+    # Remove file sizes.
     name = re.sub(
         r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb)\b",
         " ",
         name,
         flags=re.IGNORECASE
     )
+
+    # Remove technical metadata.
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
@@ -319,44 +354,43 @@ def remove_movie_details(name):
         name,
         flags=re.IGNORECASE
     )
+
+    # Remove year values, but keep meaningful numbers like 2 and 3.
     name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
-    # Keep Unicode letters and digits; convert every punctuation mark,
-    # symbol, emoji and decorative character into a separator.
     cleaned = []
+
     for ch in name:
         category = unicodedata.category(ch)
+
         if category.startswith(("L", "N", "M")):
             cleaned.append(ch)
         else:
             cleaned.append(" ")
 
-    name = "".join(cleaned)
-    name = re.sub(r"\s+", " ", name).strip()
-    return name
+    return re.sub(r"\s+", " ", "".join(cleaned)).strip()
 
 
 # --------------------------------
-# CANONICAL TITLE KEY
+# CANONICAL MOVIE TITLE
 # --------------------------------
 
 def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
-    # Normalize common English/Kannada phonetic spelling differences.
-    # Example: English "America" -> "amerika", Kannada "ಅಮೇರಿಕಾ" -> "amerika".
+    # Common English/Kannada phonetic differences.
     name = re.sub(r"c(?=[aou])", "k", name)
     name = re.sub(r"c(?=[ei])", "s", name)
     name = name.replace("ph", "f")
     name = name.replace("v", "w")
 
-    # Remove all remaining punctuation/symbols, including emoji.
+    # Keep only English letters and numbers after transliteration.
     name = re.sub(r"[^a-z0-9]+", " ", name)
 
     words = []
+
     for word in name.split():
-        # Collapse long vowel spellings and repeated consonants.
         word = re.sub(r"([aeiou])\1+", r"\1", word)
         words.append(word)
 
@@ -370,17 +404,17 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
+    # Exact normalized title match.
     if a == b:
         return True
 
-    # Also accept decorative separators inserted between letters:
-    # "A×m•e°r_i'c%a" == "America".
+    # Also allow symbols inserted between individual letters.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
-    # Apply phonetic spelling rules again after joining symbol-separated letters.
     compact_a = re.sub(r"c(?=[aou])", "k", compact_a)
     compact_a = re.sub(r"c(?=[ei])", "s", compact_a)
+
     compact_b = re.sub(r"c(?=[aou])", "k", compact_b)
     compact_b = re.sub(r"c(?=[ei])", "s", compact_b)
 
@@ -399,9 +433,7 @@ def extract_poster_title(caption):
     caption = str(caption or "").strip()
     lines = [line.strip() for line in caption.splitlines() if line.strip()]
 
-    # Only accept a non-empty value on the same line as "Title:".
-    # Horizontal whitespace prevents an empty Title line from capturing
-    # the next line, such as "Year : 2026".
+    # Accept only a non-empty Title value on the same line.
     title_match = re.search(
         r"(?im)^[ \t]*(?:🎬[ \t]*)?Title[ \t]*[:：\-][ \t]*(.+?)[ \t]*$",
         caption
@@ -410,25 +442,22 @@ def extract_poster_title(caption):
     if title_match:
         title = title_match.group(1).strip()
         title = title.lstrip("-–— \u00a0").strip()
+
         if title and not re.match(
             r"(?i)^(?:year|quality|language|size|file\s*size|channel\s*link)\b",
             title
         ):
-            print("POSTER TITLE EXTRACTED FROM TITLE LINE:", title)
+            print("POSTER TITLE EXTRACTED:", title)
             return clean_name(title)
 
-    # If Title is blank, use the first meaningful caption line.
-    # Never treat Year, Quality, Language or other metadata as the title.
+    # If Title is blank, find the first meaningful line.
     for line in lines:
         line = re.sub(r"^[ \t]*🎬[ \t]*", "", line).strip()
-        line = re.sub(
-            r"(?i)^[ \t]*Title[ \t]*[:：\-][ \t]*",
-            "",
-            line
-        ).strip()
-        line = line.lstrip("-–— \u00a0").strip()
 
-        if not line:
+        if re.match(
+            r"(?i)^[ \t]*Title[ \t]*[:：\-][ \t]*$",
+            line
+        ):
             continue
 
         if re.match(
@@ -441,6 +470,7 @@ def extract_poster_title(caption):
             continue
 
         title = clean_name(line)
+
         if title:
             print("POSTER TITLE FALLBACK:", title)
             return title
@@ -465,8 +495,10 @@ def register_user(user_id):
             json={"user_id": int(user_id)},
             timeout=30
         )
+
         print("USER REGISTER:", user_id, response.status_code, response.text)
         return response.status_code in (200, 201, 204)
+
     except Exception as error:
         print("USER REGISTER ERROR:", error)
         return False
@@ -502,9 +534,11 @@ def get_all_users():
 
             if len(rows) < page_size:
                 break
+
             offset += page_size
 
         return users
+
     except Exception as error:
         print("GET USERS ERROR:", error)
         return None
@@ -519,6 +553,7 @@ def handle_admin_command(message):
 
     if text.split()[0].split("@")[0] == "/users":
         users = get_all_users()
+
         if users is None:
             send_admin("❌ Users Database ಓದಲು ಆಗಲಿಲ್ಲ.")
         else:
@@ -526,10 +561,12 @@ def handle_admin_command(message):
                 "👥 BOT USERS REPORT\n\n"
                 f"ಒಟ್ಟು ಬಳಕೆದಾರರು: {len(users)}"
             )
+
         return True
 
     if text.startswith("/broadcast"):
         parts = text.split(maxsplit=1)
+
         if len(parts) < 2 or not parts[1].strip():
             send_admin(
                 "❌ ಮೆಸೇಜ್ ಬರೆಯಿರಿ.\n\n"
@@ -544,6 +581,7 @@ def handle_admin_command(message):
         if users is None:
             send_admin("❌ Users Database ಓದಲು ಆಗಲಿಲ್ಲ.")
             return True
+
         if not users:
             send_admin("ಯಾವುದೇ Users ಇಲ್ಲ.")
             return True
@@ -561,11 +599,13 @@ def handle_admin_command(message):
                 "chat_id": target_id,
                 "text": broadcast_text
             })
+
             if result.get("ok"):
                 success += 1
             else:
                 failed += 1
                 print("BROADCAST FAILED:", target_id, result)
+
             time.sleep(0.05)
 
         send_admin(
@@ -574,6 +614,7 @@ def handle_admin_command(message):
             f"✅ ಮೆಸೇಜ್ ಹೋದವರು: {success}\n"
             f"❌ ಮೆಸೇಜ್ ಹೋಗದವರು: {failed}"
         )
+
         return True
 
     return False
@@ -598,8 +639,10 @@ def check_user_membership(user_id):
 
     if status in ("creator", "administrator", "member"):
         return True
+
     if status == "restricted" and member.get("is_member"):
         return True
+
     return False
 
 
@@ -637,17 +680,21 @@ def get_movies():
                 return None
 
             rows = response.json()
+
             if not isinstance(rows, list):
                 print("SUPABASE MOVIES INVALID RESPONSE:", rows)
                 return None
 
             all_movies.extend(rows)
+
             if len(rows) < page_size:
                 break
+
             offset += page_size
 
         print("TOTAL MOVIES LOADED:", len(all_movies))
         return all_movies
+
     except Exception as error:
         print("SUPABASE MOVIES ERROR:", repr(error))
         return None
@@ -672,6 +719,7 @@ def get_movie_by_id(movie_id):
 
         movies = response.json()
         return movies[0] if movies else None
+
     except Exception as error:
         print("MOVIE ID ERROR:", error)
         return None
@@ -686,15 +734,18 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
 
     if not movie_name:
         return False
+
     if not source_message_id:
         print("SAVE MOVIE FAILED: SOURCE MESSAGE ID MISSING")
         return False
 
     movies = get_movies()
+
     if movies is None:
         return False
 
     existing = None
+
     for movie in movies:
         if str(movie.get("source_message_id")) == str(source_message_id):
             existing = movie
@@ -716,8 +767,10 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
                 json=movie_data,
                 timeout=30
             )
+
             print("MOVIE SOURCE UPDATED:", response.status_code, response.text)
             return response.status_code in (200, 204)
+
         except Exception as error:
             print("MOVIE UPDATE ERROR:", error)
             return False
@@ -729,19 +782,22 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
             json=movie_data,
             timeout=30
         )
+
         print("MOVIE INSERTED:", response.status_code, response.text)
         return response.status_code in (200, 201)
+
     except Exception as error:
         print("MOVIE INSERT ERROR:", error)
         return False
 
 
 # --------------------------------
-# MOVIE SEARCH - ALL EXACT MATCHES
+# MOVIE SEARCH - EXACT NORMALIZED MATCHES
 # --------------------------------
 
 def find_movies(typed_name):
     movies = get_movies()
+
     if movies is None:
         return []
 
@@ -765,6 +821,7 @@ def find_movies(typed_name):
         len(matches),
         [m.get("movie_name") for m in matches]
     )
+
     return matches
 
 
@@ -787,6 +844,7 @@ def save_pending_download(user_id, movie_id):
             },
             timeout=30
         )
+
         print(
             "PENDING SAVE:",
             "USER:", user_id,
@@ -794,7 +852,9 @@ def save_pending_download(user_id, movie_id):
             "STATUS:", response.status_code,
             "RESPONSE:", response.text
         )
+
         return response.status_code in (200, 201, 204)
+
     except Exception as error:
         print("PENDING SAVE ERROR:", error)
         return False
@@ -812,8 +872,10 @@ def update_pending_join_message(user_id, chat_id, message_id):
             },
             timeout=30
         )
+
         print("JOIN MESSAGE ID SAVE:", response.status_code, response.text)
         return response.status_code in (200, 204)
+
     except Exception as error:
         print("JOIN MESSAGE SAVE ERROR:", error)
         return False
@@ -831,11 +893,15 @@ def get_pending_download(user_id):
             },
             timeout=30
         )
+
         print("PENDING LOOKUP:", user_id, response.status_code, response.text)
+
         if response.status_code != 200:
             return None
+
         rows = response.json()
         return rows[0] if rows else None
+
     except Exception as error:
         print("PENDING LOOKUP ERROR:", error)
         return None
@@ -849,8 +915,10 @@ def delete_pending_download(user_id):
             params={"user_id": f"eq.{user_id}"},
             timeout=30
         )
+
         print("PENDING DELETE:", response.status_code, response.text)
         return response.status_code in (200, 204)
+
     except Exception as error:
         print("PENDING DELETE ERROR:", error)
         return False
@@ -872,15 +940,19 @@ def has_user_requested_once(user_id):
             },
             timeout=30
         )
+
         print(
             "ONE-TIME REQUEST CHECK:",
             user_id,
             response.status_code,
             response.text
         )
+
         if response.status_code != 200:
             return None
+
         return len(response.json()) > 0
+
     except Exception as error:
         print("ONE-TIME REQUEST CHECK ERROR:", error)
         return None
@@ -898,13 +970,16 @@ def save_user_request_once(user_id):
             json={"user_id": int(user_id)},
             timeout=30
         )
+
         print(
             "ONE-TIME REQUEST SAVE:",
             user_id,
             response.status_code,
             response.text
         )
+
         return response.status_code in (200, 201, 204)
+
     except Exception as error:
         print("ONE-TIME REQUEST SAVE ERROR:", error)
         return False
@@ -920,26 +995,67 @@ def get_file_size_bytes(file_name):
         str(file_name or ""),
         re.IGNORECASE
     )
+
     if not match:
         return None
 
     size = float(match.group(1))
     unit = match.group(2).upper()
+
     multipliers = {
         "KB": 1024,
         "MB": 1024 ** 2,
         "GB": 1024 ** 3,
         "TB": 1024 ** 4
     }
+
     return int(size * multipliers[unit])
 
 
 # --------------------------------
-# DOWNLOAD BUTTONS - ONE BUTTON PER FILE
+# POSTER METADATA
 # --------------------------------
 
-def get_buttons(movies):
+def extract_poster_metadata(caption):
+    caption = str(caption or "")
+
+    # Do not allow blank fields to capture the next line.
+    year_match = re.search(
+        r"(?im)^[ \t]*(?:🗓[ \t]*)?Year[ \t]*[:：\-][ \t]*((?:19|20)\d{2})\b",
+        caption
+    )
+
+    language_match = re.search(
+        r"(?im)^[ \t]*(?:🎙[ \t]*)?Language[ \t]*[:：\-][ \t]*(.*?)[ \t]*$",
+        caption
+    )
+
+    year = year_match.group(1).strip() if year_match else ""
+    language = language_match.group(1).strip() if language_match else ""
+
+    # Remove only decorative symbols from the beginning/end.
+    language = language.strip()
+    language = re.sub(
+        r"^[^\w\u0C80-\u0CFF]+|[^\w\u0C80-\u0CFF]+$",
+        "",
+        language
+    ).strip()
+
+    if language.casefold() in ("unknown", "none", "n/a", "-"):
+        language = ""
+
+    return language, year
+
+
+# --------------------------------
+# DOWNLOAD BUTTONS
+# Movie Name | Language | Year
+# --------------------------------
+
+def get_buttons(movies, poster_caption="", poster_movie_name=""):
     keyboard = []
+
+    language, year = extract_poster_metadata(poster_caption)
 
     sorted_movies = sorted(
         movies,
@@ -951,14 +1067,74 @@ def get_buttons(movies):
 
     for movie in sorted_movies:
         movie_id = movie.get("id")
-        movie_name = str(movie.get("movie_name") or "Movie").strip()
+
         if not movie_id:
             continue
 
-        deep_link = f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
-        button_text = "🎬 " + movie_name
+        # Prefer poster title for button display.
+        # Remove technical details from the filename/title.
+        display_title = remove_movie_details(
+            poster_movie_name or movie.get("movie_name") or "Movie"
+        )
+
+        if not display_title:
+            display_title = "Movie"
+
+        deep_link = (
+            f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
+        )
+
+        button_parts = ["🎬 " + display_title]
+
+        if language:
+            button_parts.append(language)
+
+        if year:
+            button_parts.append(year)
+
+        button_text = " | ".join(button_parts)
+
+        # Telegram button text maximum: 64 characters.
+        # Preserve language and year; shorten title only.
         if len(button_text) > 64:
-            button_text = button_text[:61] + "..."
+            suffix_parts = []
+
+            if language:
+                suffix_parts.append(language)
+
+            if year:
+                suffix_parts.append(year)
+
+            suffix = " | ".join(suffix_parts)
+
+            if suffix:
+                available_title_length = 64 - len("🎬 ") - len(" | " + suffix)
+            else:
+                available_title_length = 64 - len("🎬 ")
+
+            available_title_length = max(1, available_title_length)
+
+            if len(display_title) > available_title_length:
+                if available_title_length > 3:
+                    display_title = (
+                        display_title[:available_title_length - 3] + "..."
+                    )
+                else:
+                    display_title = display_title[:available_title_length]
+
+            button_parts = ["🎬 " + display_title]
+
+            if language:
+                button_parts.append(language)
+
+            if year:
+                button_parts.append(year)
+
+            button_text = " | ".join(button_parts)
+
+            # If language itself is too long, Telegram's limit still applies.
+            if len(button_text) > 64:
+                button_text = button_text[:64]
 
         keyboard.append([{
             "text": button_text,
@@ -974,6 +1150,7 @@ def get_buttons(movies):
 
 def publish_poster(message):
     user_id = message.get("from", {}).get("id")
+
     if user_id != ADMIN_ID:
         print("POSTER IGNORED: NOT ADMIN:", user_id)
         return
@@ -983,12 +1160,22 @@ def publish_poster(message):
 
     if not photos:
         return
+
     if not caption:
         send_admin("❌ ಫೋಟೋ ಜೊತೆಗೆ Movie ಹೆಸರನ್ನು Caption ನಲ್ಲಿ ಹಾಕಿ ಕಳುಹಿಸಿ.")
         return
 
     poster_movie_name = extract_poster_title(caption)
+
+    if not poster_movie_name:
+        send_admin(
+            "❌ Poster Caption ನಲ್ಲಿ Movie Title ಸಿಗಲಿಲ್ಲ.\n"
+            "Title: ನಂತರ ಸಿನಿಮಾ ಹೆಸರು ಬರೆಯಿರಿ."
+        )
+        return
+
     print("POSTER SEARCH TITLE:", poster_movie_name)
+
     movies = find_movies(poster_movie_name)
 
     if not movies:
@@ -1009,7 +1196,11 @@ def publish_poster(message):
         "chat_id": POSTER_CHANNEL_ID,
         "photo": photos[-1]["file_id"],
         "caption": poster_caption,
-        "reply_markup": get_buttons(movies)
+        "reply_markup": get_buttons(
+            movies,
+            caption,
+            poster_movie_name
+        )
     })
 
     if result.get("ok"):
@@ -1030,16 +1221,45 @@ def extract_source_movie_title(file_name, caption=""):
     caption = str(caption or "").strip()
 
     title_match = re.search(
-        r"(?im)^\s*(?:🎬\s*)?Title\s*[:：\-]\s*(.*?)\s*$",
+        r"(?im)^[ \t]*(?:🎬[ \t]*)?Title[ \t]*[:：\-][ \t]*(.+?)[ \t]*$",
         caption
     )
 
     if title_match:
         title = title_match.group(1).strip()
         title = title.lstrip("-–— \u00a0").strip()
-        return clean_name(title)
 
-    return remove_movie_details(file_name)
+        if title and not re.match(
+            r"(?i)^(?:year|quality|language|size|file\s*size|channel\s*link)\b",
+            title
+        ):
+            return clean_name(title)
+
+    # If Title is blank, use the filename instead.
+    cleaned_file_name = remove_movie_details(file_name)
+
+    if cleaned_file_name:
+        return cleaned_file_name
+
+    # If there is no filename, use the first meaningful caption line.
+    for line in caption.splitlines():
+        line = line.strip()
+
+        if not line:
+            continue
+
+        if re.match(
+            r"(?i)^(?:title|year|quality|language|size|file\s*size|channel\s*link)\s*[:：\-]",
+            line
+        ):
+            continue
+
+        result = remove_movie_details(line)
+
+        if result:
+            return result
+
+    return ""
 
 
 def index_movie_file(message):
@@ -1056,27 +1276,29 @@ def index_movie_file(message):
         file_id = document.get("file_id")
         file_name = document.get("file_name", "")
         file_type = "document"
+
     elif video:
         file_id = video.get("file_id")
         file_name = video.get("file_name", "")
         file_type = "video"
+
     elif photos:
         file_id = photos[-1].get("file_id")
         file_type = "photo"
         file_name = extract_poster_title(caption)
+
     else:
         print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
         return
 
-    if not file_name:
-        file_name = caption
-
     movie_name = extract_source_movie_title(file_name, caption)
+
     if not movie_name:
         print("INDEX SKIPPED: MOVIE NAME MISSING")
         return
 
     source_message_id = message.get("message_id")
+
     print("CLEAN MOVIE TITLE:", movie_name)
 
     success = save_movie(
@@ -1117,6 +1339,7 @@ def send_delivery_notice(user_id):
         "text": notice,
         "parse_mode": "HTML"
     })
+
     schedule_delete_result(result, user_id)
 
 
@@ -1126,16 +1349,19 @@ def send_delivery_notice(user_id):
 
 def deliver_movie_to_user(user_id, movie):
     selected_name = movie_title_key(movie.get("movie_name", ""))
+
     if not selected_name:
         print("DELIVERY FAILED: MOVIE NAME MISSING")
         return False
 
     all_movies = get_movies()
+
     if all_movies is None:
         send_admin("❌ Movie Database ಓದಲು ಆಗಲಿಲ್ಲ.")
         return False
 
     related_movies = []
+
     for item in all_movies:
         if movie_names_match(
             movie.get("movie_name", ""),
@@ -1146,7 +1372,7 @@ def deliver_movie_to_user(user_id, movie):
     if not related_movies:
         related_movies = [movie]
 
-    # Remove duplicate source messages and duplicate Telegram file IDs.
+    # Remove duplicate source messages and file IDs.
     unique_movies = []
     seen_source_ids = set()
     seen_file_ids = set()
@@ -1157,15 +1383,19 @@ def deliver_movie_to_user(user_id, movie):
 
         if not source_id or source_id in seen_source_ids:
             continue
+
         if file_id and file_id in seen_file_ids:
             continue
 
         seen_source_ids.add(source_id)
+
         if file_id:
             seen_file_ids.add(file_id)
+
         unique_movies.append(item)
 
     related_movies = unique_movies
+
     related_movies.sort(
         key=lambda item: (
             int(item.get("source_message_id") or 0),
@@ -1210,9 +1440,12 @@ def deliver_movie_to_user(user_id, movie):
             copied_message_id = result.get(
                 "result", {}
             ).get("message_id")
+
             if copied_message_id:
                 schedule_delete(user_id, copied_message_id)
+
             success_count += 1
+
             print(
                 "MOVIE POST SENT:",
                 movie_name,
@@ -1220,6 +1453,7 @@ def deliver_movie_to_user(user_id, movie):
                 "USER:",
                 user_id
             )
+
         else:
             failed_count += 1
             print("MOVIE POST COPY FAILED:", movie_name, file_type, result)
@@ -1257,6 +1491,7 @@ def handle_start(message):
     text = message.get("text", "")
 
     print("START RECEIVED:", chat_id, user_id, text)
+
     if not user_id:
         return
 
@@ -1264,6 +1499,7 @@ def handle_start(message):
         print("WARNING: USER REGISTRATION FAILED:", user_id)
 
     parts = text.split(maxsplit=1)
+
     if len(parts) < 2 or not parts[1].startswith("movie_"):
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -1273,6 +1509,7 @@ def handle_start(message):
 
     try:
         movie_id = int(parts[1].replace("movie_", "", 1))
+
     except ValueError:
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -1281,6 +1518,7 @@ def handle_start(message):
         return
 
     movie = get_movie_by_id(movie_id)
+
     if not movie:
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -1289,6 +1527,7 @@ def handle_start(message):
         return
 
     already_requested = has_user_requested_once(user_id)
+
     if already_requested is None:
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -1298,12 +1537,16 @@ def handle_start(message):
 
     if already_requested:
         print("USER ALREADY REQUESTED. DIRECT DELIVERY:", user_id)
+
         delivered = deliver_movie_to_user(user_id, movie)
+
         if delivered:
             delete_pending_download(user_id)
+
         return
 
     saved = save_pending_download(user_id, movie_id)
+
     if not saved:
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -1312,6 +1555,7 @@ def handle_start(message):
         return
 
     print("SHOWING REQUEST BUTTON:", user_id, movie_id)
+
     join_message = telegram("sendMessage", {
         "chat_id": chat_id,
         "text": (
@@ -1335,7 +1579,9 @@ def handle_start(message):
 
     if not join_message.get("ok"):
         print("JOIN MESSAGE SEND FAILED:", join_message)
+
         delete_pending_download(user_id)
+
         send_admin(
             "❌ Request Button ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
             f"User ID: {user_id}\n"
@@ -1344,8 +1590,14 @@ def handle_start(message):
         return
 
     join_message_id = join_message.get("result", {}).get("message_id")
+
     if join_message_id:
-        update_pending_join_message(user_id, chat_id, join_message_id)
+        update_pending_join_message(
+            user_id,
+            chat_id,
+            join_message_id
+        )
+
         schedule_delete(chat_id, join_message_id)
 
 
@@ -1356,6 +1608,7 @@ def handle_start(message):
 def handle_join_request(join_request):
     chat = join_request.get("chat", {})
     user = join_request.get("from", {})
+
     received_channel_id = chat.get("id")
     user_id = user.get("id")
 
@@ -1369,13 +1622,16 @@ def handle_join_request(join_request):
     if str(received_channel_id) != str(MOVIE_CHANNEL_ID):
         print("JOIN REQUEST IGNORED: CHANNEL ID DOES NOT MATCH")
         return
+
     if not user_id:
         print("JOIN REQUEST ERROR: USER ID MISSING")
         return
 
     pending = get_pending_download(user_id)
+
     if not pending:
         print("NO PENDING MOVIE FOR USER:", user_id)
+
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ, ಆದರೆ Pending Movie ಸಿಗಲಿಲ್ಲ.\n"
             f"User ID: {user_id}"
@@ -1391,15 +1647,18 @@ def handle_join_request(join_request):
 
     join_chat_id = pending.get("join_chat_id")
     join_message_id = pending.get("join_message_id")
+
     if join_chat_id and join_message_id:
         delete_telegram_message(join_chat_id, join_message_id)
 
     movie_id = pending.get("movie_id")
+
     if not movie_id:
         print("PENDING ROW HAS NO MOVIE ID:", pending)
         return
 
     movie = get_movie_by_id(movie_id)
+
     if not movie:
         send_admin(
             "❌ Pending Movie Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n"
@@ -1409,16 +1668,20 @@ def handle_join_request(join_request):
         return
 
     delivered = deliver_movie_to_user(user_id, movie)
+
     if delivered:
         delete_pending_download(user_id)
+
         send_admin(
             "✅ Movie ಕಳುಹಿಸಲಾಗಿದೆ!\n"
             f"Movie: {movie['movie_name']}\n"
             f"User ID: {user_id}\n"
             "Join Request ಅನ್ನು Bot approve ಮಾಡಿಲ್ಲ."
         )
+
     else:
         print("MOVIE DELIVERY FAILED. REQUEST STATE KEPT:", user_id)
+
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ. User Request Status ಉಳಿಸಲಾಗಿದೆ.\n"
             "ಫೈಲ್ ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.\n"
@@ -1440,45 +1703,59 @@ def home():
 def webhook():
     print("WEBHOOK REQUEST ARRIVED")
 
-    secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
+    secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token"
+    )
+
     if secret != WEBHOOK_SECRET:
         print("WEBHOOK ERROR: SECRET TOKEN DOES NOT MATCH")
         return jsonify({"ok": False}), 403
 
     try:
         cleanup_expired_join_messages()
+
     except Exception as error:
         print("JOIN MESSAGE CLEANUP ERROR:", repr(error))
 
     data = request.get_json(silent=True) or {}
+
     print("WEBHOOK UPDATE RECEIVED. KEYS:", list(data.keys()))
 
     join_request = data.get("chat_join_request")
+
     if join_request:
         try:
             handle_join_request(join_request)
+
         except Exception as error:
             print("JOIN REQUEST HANDLER CRASH:", repr(error))
             send_admin("❌ Join Request Handler Error:\n" + str(error))
+
         return jsonify({"ok": True})
 
     message = data.get("message")
+
     if message:
         user_id = message.get("from", {}).get("id")
         chat_type = message.get("chat", {}).get("type")
         text = message.get("text", "")
+
         print("PRIVATE MESSAGE:", user_id, chat_type, text)
 
         if text.startswith("/start"):
             try:
                 handle_start(message)
+
             except Exception as error:
                 print("START HANDLER ERROR:", repr(error))
+
                 telegram("sendMessage", {
                     "chat_id": message.get("chat", {}).get("id"),
                     "text": "❌ Error ಆಯಿತು. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
                 })
+
                 send_admin("❌ Start Handler Error:\n" + str(error))
+
             return jsonify({"ok": True})
 
         if user_id == ADMIN_ID and chat_type == "private":
@@ -1486,9 +1763,11 @@ def webhook():
                 if text.startswith("/users") or text.startswith("/broadcast"):
                     handle_admin_command(message)
                     return jsonify({"ok": True})
+
                 if message.get("photo"):
                     publish_poster(message)
                     return jsonify({"ok": True})
+
             except Exception as error:
                 print("ADMIN HANDLER ERROR:", repr(error))
                 send_admin("❌ Admin Command Error:\n" + str(error))
@@ -1496,26 +1775,32 @@ def webhook():
         return jsonify({"ok": True})
 
     channel_post = data.get("channel_post")
+
     if channel_post:
         source_id = channel_post.get("chat", {}).get("id")
+
         print("CHANNEL POST RECEIVED:", source_id)
 
         if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
             try:
                 index_movie_file(channel_post)
+
             except Exception as error:
                 print("MOVIE INDEX ERROR:", repr(error))
                 send_admin("❌ Movie Index Error:\n" + str(error))
+
             return jsonify({"ok": True})
 
         if str(source_id) == str(CHANNEL_1_ID):
             message_id = channel_post.get("message_id")
+
             for destination in DESTINATION_IDS:
                 telegram("copyMessage", {
                     "chat_id": destination,
                     "from_chat_id": CHANNEL_1_ID,
                     "message_id": message_id
                 })
+
             return jsonify({"ok": True})
 
     print("WEBHOOK UPDATE: NO MATCHING HANDLER")
@@ -1528,6 +1813,7 @@ def webhook():
 
 def setup_webhook():
     render_url = os.environ.get("RENDER_EXTERNAL_URL")
+
     if not render_url:
         print("RENDER_EXTERNAL_URL NOT FOUND")
         return
@@ -1546,10 +1832,16 @@ def setup_webhook():
             },
             timeout=30
         )
+
         print("WEBHOOK SETUP:", response.text)
 
-        info = requests.get(f"{API}/getWebhookInfo", timeout=30)
+        info = requests.get(
+            f"{API}/getWebhookInfo",
+            timeout=30
+        )
+
         print("WEBHOOK INFO:", info.text)
+
     except Exception as error:
         print("WEBHOOK SETUP ERROR:", error)
 
@@ -1565,4 +1857,4 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 10000))
-    )
+        )
