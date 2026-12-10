@@ -38,8 +38,7 @@ if (
     SUPABASE_URL = raw_supabase_url
 else:
     print(
-        "WARNING: Invalid SUPABASE_URL. "
-        "Using configured project URL:",
+        "WARNING: Invalid SUPABASE_URL. Using configured project URL:",
         DEFAULT_SUPABASE_URL
     )
     SUPABASE_URL = DEFAULT_SUPABASE_URL
@@ -648,7 +647,6 @@ def handle_start(message):
         })
         return
 
-    # Save selected movie against Telegram user ID
     saved = save_pending_download(user_id, movie_id)
 
     if not saved:
@@ -670,7 +668,6 @@ def handle_start(message):
         movie.get("movie_name")
     )
 
-    # Only the Join Request button is visible
     telegram("sendMessage", {
         "chat_id": chat_id,
         "text": "\u2063",
@@ -683,6 +680,72 @@ def handle_start(message):
             ]]
         }
     })
+
+
+# --------------------------------
+# SEND MOVIE TO USER
+# --------------------------------
+
+def deliver_movie_to_user(user_id, movie):
+    file_id = movie.get("file_id")
+    movie_name = movie.get("movie_name", "Movie")
+    file_type = movie.get("file_type")
+
+    if not file_id:
+        print("DELIVERY FAILED: FILE ID IS EMPTY")
+
+        send_admin(
+            "❌ Database ನಲ್ಲಿ Movie File ID ಖಾಲಿಯಾಗಿದೆ.\n"
+            f"Movie: {movie_name}"
+        )
+        return False
+
+    # First try the original file type
+    if file_type == "video":
+        method = "sendVideo"
+        field = "video"
+    else:
+        method = "sendDocument"
+        field = "document"
+
+    result = telegram(method, {
+        "chat_id": user_id,
+        field: file_id,
+        "caption": movie_name
+    })
+
+    # If sendVideo fails, retry the same file as a document
+    if not result.get("ok") and method == "sendVideo":
+        print(
+            "SEND VIDEO FAILED. RETRYING AS DOCUMENT:",
+            result
+        )
+
+        result = telegram("sendDocument", {
+            "chat_id": user_id,
+            "document": file_id,
+            "caption": movie_name
+        })
+
+    if result.get("ok"):
+        print(
+            "MOVIE SENT SUCCESSFULLY:",
+            movie_name,
+            "TO USER:",
+            user_id
+        )
+        return True
+
+    print("MOVIE DELIVERY FAILED:", result)
+
+    send_admin(
+        "❌ Movie ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
+        f"User ID: {user_id}\n"
+        f"Movie: {movie_name}\n"
+        f"Telegram Error: {result}"
+    )
+
+    return False
 
 
 # --------------------------------
@@ -781,28 +844,10 @@ def handle_join_request(join_request):
 
     print("JOIN REQUEST APPROVED:", user_id)
 
-    # Send the same indexed Telegram file
-    if movie.get("file_type") == "video":
-        method = "sendVideo"
-        file_field = "video"
-    else:
-        method = "sendDocument"
-        file_field = "document"
+    # Send the movie file to the user's private bot chat
+    delivered = deliver_movie_to_user(user_id, movie)
 
-    result = telegram(method, {
-        "chat_id": user_id,
-        file_field: movie["file_id"],
-        "caption": movie["movie_name"]
-    })
-
-    if result.get("ok"):
-        print(
-            "MOVIE SENT SUCCESSFULLY:",
-            movie["movie_name"],
-            "TO USER:",
-            user_id
-        )
-
+    if delivered:
         delete_pending_download(user_id)
 
         send_admin(
@@ -810,15 +855,10 @@ def handle_join_request(join_request):
             f"Movie: {movie['movie_name']}\n"
             f"User ID: {user_id}"
         )
-
     else:
-        print("MOVIE DELIVERY ERROR:", result)
-
-        send_admin(
-            "❌ Movie ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
-            f"User ID: {user_id}\n"
-            f"Movie: {movie.get('movie_name')}\n"
-            + str(result)
+        print(
+            "MOVIE NOT DELIVERED. PENDING ROW KEPT FOR RETRY:",
+            user_id
         )
 
 
@@ -833,6 +873,8 @@ def home():
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
+
+    print("WEBHOOK REQUEST ARRIVED")
 
     secret = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token"
@@ -856,6 +898,7 @@ def webhook():
             handle_join_request(join_request)
         except Exception as error:
             print("JOIN REQUEST HANDLER CRASH:", repr(error))
+
             send_admin(
                 "❌ Join Request Handler Error:\n" + str(error)
             )
@@ -949,7 +992,6 @@ def setup_webhook():
 
         print("WEBHOOK SETUP:", response.text)
 
-        # Check Telegram webhook configuration
         info = requests.get(
             f"{API}/getWebhookInfo",
             timeout=30
