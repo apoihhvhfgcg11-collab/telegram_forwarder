@@ -48,7 +48,7 @@ BOT_USERNAME = os.environ.get(
     "BOT_USERNAME", "im_love_bot_bot"
 ).replace("@", "").strip()
 
-CHANNEL_INVITE_LINK = "https://t.me/+7XhCxfEzKcs4NmY9"
+CHANNEL_INVITE_LINK = "https://t.me/+ymy9RyzlM6sxNDE1"
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
