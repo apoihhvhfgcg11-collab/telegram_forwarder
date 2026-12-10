@@ -13,7 +13,6 @@ app = Flask(__name__)
 # --------------------------------
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
-
 CHANNEL_1_ID = int(os.environ["CHANNEL_1_ID"])
 
 DESTINATION_IDS = [
@@ -32,20 +31,12 @@ ADMIN_ID = int(os.environ["ADMIN_ID"])
 
 DEFAULT_SUPABASE_URL = "https://quxujoevwmnifmzxulbt.supabase.co"
 
-raw_supabase_url = os.environ.get(
-    "SUPABASE_URL", ""
-).strip().rstrip("/")
+raw_supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
 
-if (
-    raw_supabase_url.startswith("https://")
-    and raw_supabase_url.endswith(".supabase.co")
-):
+if raw_supabase_url.startswith("https://") and raw_supabase_url.endswith(".supabase.co"):
     SUPABASE_URL = raw_supabase_url
 else:
-    print(
-        "WARNING: Invalid SUPABASE_URL. Using configured project URL:",
-        DEFAULT_SUPABASE_URL
-    )
+    print("WARNING: Invalid SUPABASE_URL. Using default:", DEFAULT_SUPABASE_URL)
     SUPABASE_URL = DEFAULT_SUPABASE_URL
 
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
@@ -58,9 +49,7 @@ CHANNEL_INVITE_LINK = "https://t.me/+ymy9RyzlM6sxNDE1"
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
-WEBHOOK_SECRET = hashlib.sha256(
-    BOT_TOKEN.encode()
-).hexdigest()
+WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()
 
 HEADERS = {
     "apikey": SUPABASE_KEY,
@@ -92,14 +81,7 @@ def delete_telegram_message(chat_id, message_id):
             "chat_id": chat_id,
             "message_id": message_id
         })
-
-        print(
-            "AUTO DELETE RESULT:",
-            chat_id,
-            message_id,
-            result
-        )
-
+        print("AUTO DELETE RESULT:", chat_id, message_id, result)
     except Exception as error:
         print("AUTO DELETE ERROR:", error)
 
@@ -113,17 +95,13 @@ def schedule_delete(chat_id, message_id):
         delete_telegram_message,
         args=(chat_id, message_id)
     )
-
     timer.daemon = True
     timer.start()
 
 
 def schedule_delete_result(result, chat_id):
     if result and result.get("ok"):
-        message_id = result.get(
-            "result", {}
-        ).get("message_id")
-
+        message_id = result.get("result", {}).get("message_id")
         if message_id:
             schedule_delete(chat_id, message_id)
 
@@ -162,17 +140,14 @@ SIGNS = {
 def clean_name(name):
     name = str(name or "").strip()
     name = name.split("\n")[0].strip()
-
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
         name,
         flags=re.IGNORECASE
     )
-
     name = re.sub(r"[_\-]+", " ", name)
     name = re.sub(r"\s+", " ", name)
-
     return name.strip()
 
 
@@ -219,7 +194,6 @@ def normalize(name):
     name = transliterate(name)
     name = re.sub(r"[^a-z0-9]", "", name)
     name = re.sub(r"([aeiou])\1+", r"\1", name)
-
     return name
 
 
@@ -254,10 +228,7 @@ def telegram(method, payload):
         try:
             result = response.json()
         except Exception:
-            result = {
-                "ok": False,
-                "description": response.text
-            }
+            result = {"ok": False, "description": response.text}
 
         print(
             "TELEGRAM API:",
@@ -267,16 +238,11 @@ def telegram(method, payload):
             "RESULT:",
             result
         )
-
         return result
 
     except Exception as error:
         print("TELEGRAM REQUEST ERROR:", method, str(error))
-
-        return {
-            "ok": False,
-            "description": str(error)
-        }
+        return {"ok": False, "description": str(error)}
 
 
 def send_admin(text):
@@ -284,6 +250,145 @@ def send_admin(text):
         "chat_id": ADMIN_ID,
         "text": text
     })
+
+
+# --------------------------------
+# USER DATABASE / BROADCAST
+# --------------------------------
+
+def register_user(user_id):
+    try:
+        response = requests.post(
+            f"{SUPABASE_URL}/rest/v1/bot_users",
+            headers={
+                **HEADERS,
+                "Prefer": "resolution=ignore-duplicates,return=minimal"
+            },
+            params={"on_conflict": "user_id"},
+            json={"user_id": int(user_id)},
+            timeout=30
+        )
+
+        print("USER REGISTER:", user_id, response.status_code, response.text)
+        return response.status_code in (200, 201, 204)
+
+    except Exception as error:
+        print("USER REGISTER ERROR:", error)
+        return False
+
+
+def get_all_users():
+    users = []
+    offset = 0
+    page_size = 1000
+
+    try:
+        while True:
+            response = requests.get(
+                f"{SUPABASE_URL}/rest/v1/bot_users",
+                headers=HEADERS,
+                params={
+                    "select": "user_id",
+                    "limit": str(page_size),
+                    "offset": str(offset),
+                    "order": "created_at.asc"
+                },
+                timeout=30
+            )
+
+            if response.status_code != 200:
+                print("GET USERS ERROR:", response.status_code, response.text)
+                return None
+
+            rows = response.json()
+            users.extend([row["user_id"] for row in rows if row.get("user_id")])
+
+            if len(rows) < page_size:
+                break
+
+            offset += page_size
+
+        return users
+
+    except Exception as error:
+        print("GET USERS ERROR:", error)
+        return None
+
+
+def handle_admin_command(message):
+    user_id = message.get("from", {}).get("id")
+    text = message.get("text", "").strip()
+
+    if user_id != ADMIN_ID:
+        return False
+
+    if text.split()[0].split("@")[0] == "/users":
+        users = get_all_users()
+
+        if users is None:
+            send_admin("❌ Users Database ಓದಲು ಆಗಲಿಲ್ಲ.")
+        else:
+            send_admin(
+                "👥 BOT USERS REPORT\n\n"
+                f"ಒಟ್ಟು ಬಳಕೆದಾರರು: {len(users)}"
+            )
+
+        return True
+
+    if text.startswith("/broadcast"):
+        parts = text.split(maxsplit=1)
+
+        if len(parts) < 2 or not parts[1].strip():
+            send_admin(
+                "❌ ಮೆಸೇಜ್ ಬರೆಯಿರಿ.\n\n"
+                "ಉದಾಹರಣೆ:\n"
+                "/broadcast ಹೊಸ ಸಿನಿಮಾ ಬಂದಿದೆ 🎬"
+            )
+            return True
+
+        broadcast_text = parts[1].strip()
+        users = get_all_users()
+
+        if users is None:
+            send_admin("❌ Users Database ಓದಲು ಆಗಲಿಲ್ಲ.")
+            return True
+
+        if not users:
+            send_admin("ಯಾವುದೇ Users ಇಲ್ಲ.")
+            return True
+
+        send_admin(
+            "📢 Broadcast ಪ್ರಾರಂಭವಾಗಿದೆ.\n"
+            f"ಒಟ್ಟು Users: {len(users)}"
+        )
+
+        success = 0
+        failed = 0
+
+        for target_id in users:
+            result = telegram("sendMessage", {
+                "chat_id": target_id,
+                "text": broadcast_text
+            })
+
+            if result.get("ok"):
+                success += 1
+            else:
+                failed += 1
+                print("BROADCAST FAILED:", target_id, result)
+
+            time.sleep(0.05)
+
+        send_admin(
+            "✅ BROADCAST COMPLETED\n\n"
+            f"👥 ಒಟ್ಟು Users: {len(users)}\n"
+            f"✅ ಮೆಸೇಜ್ ಹೋದವರು: {success}\n"
+            f"❌ ಮೆಸೇಜ್ ಹೋಗದವರು: {failed}"
+        )
+
+        return True
+
+    return False
 
 
 # --------------------------------
@@ -329,11 +434,7 @@ def get_movies():
         )
 
         if response.status_code != 200:
-            print(
-                "SUPABASE MOVIES GET ERROR:",
-                response.status_code,
-                response.text
-            )
+            print("SUPABASE MOVIES GET ERROR:", response.status_code, response.text)
             return None
 
         return response.json()
@@ -357,11 +458,7 @@ def get_movie_by_id(movie_id):
         )
 
         if response.status_code != 200:
-            print(
-                "MOVIE LOOKUP ERROR:",
-                response.status_code,
-                response.text
-            )
+            print("MOVIE LOOKUP ERROR:", response.status_code, response.text)
             return None
 
         movies = response.json()
@@ -400,12 +497,7 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
                     timeout=30
                 )
 
-                print(
-                    "MOVIE UPDATED:",
-                    response.status_code,
-                    response.text
-                )
-
+                print("MOVIE UPDATED:", response.status_code, response.text)
                 return response.status_code in (200, 204)
 
             except Exception as error:
@@ -425,12 +517,7 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
             timeout=30
         )
 
-        print(
-            "MOVIE INSERTED:",
-            response.status_code,
-            response.text
-        )
-
+        print("MOVIE INSERTED:", response.status_code, response.text)
         return response.status_code in (200, 201)
 
     except Exception as error:
@@ -446,10 +533,7 @@ def find_movie(typed_name):
 
     matches = [
         movie for movie in movies
-        if names_match(
-            typed_name,
-            movie.get("movie_name", "")
-        )
+        if names_match(typed_name, movie.get("movie_name", ""))
     ]
 
     if len(matches) == 1:
@@ -473,9 +557,7 @@ def save_pending_download(user_id, movie_id):
                 **HEADERS,
                 "Prefer": "resolution=merge-duplicates,return=minimal"
             },
-            params={
-                "on_conflict": "user_id"
-            },
+            params={"on_conflict": "user_id"},
             json={
                 "user_id": int(user_id),
                 "movie_id": int(movie_id)
@@ -485,14 +567,10 @@ def save_pending_download(user_id, movie_id):
 
         print(
             "PENDING SAVE:",
-            "USER:",
-            user_id,
-            "MOVIE:",
-            movie_id,
-            "STATUS:",
-            response.status_code,
-            "RESPONSE:",
-            response.text
+            "USER:", user_id,
+            "MOVIE:", movie_id,
+            "STATUS:", response.status_code,
+            "RESPONSE:", response.text
         )
 
         return response.status_code in (200, 201, 204)
@@ -507,9 +585,7 @@ def update_pending_join_message(user_id, chat_id, message_id):
         response = requests.patch(
             f"{SUPABASE_URL}/rest/v1/pending_downloads",
             headers=HEADERS,
-            params={
-                "user_id": f"eq.{user_id}"
-            },
+            params={"user_id": f"eq.{user_id}"},
             json={
                 "join_chat_id": int(chat_id),
                 "join_message_id": int(message_id)
@@ -517,12 +593,7 @@ def update_pending_join_message(user_id, chat_id, message_id):
             timeout=30
         )
 
-        print(
-            "JOIN MESSAGE ID SAVE:",
-            response.status_code,
-            response.text
-        )
-
+        print("JOIN MESSAGE ID SAVE:", response.status_code, response.text)
         return response.status_code in (200, 204)
 
     except Exception as error:
@@ -543,15 +614,7 @@ def get_pending_download(user_id):
             timeout=30
         )
 
-        print(
-            "PENDING LOOKUP:",
-            "USER:",
-            user_id,
-            "STATUS:",
-            response.status_code,
-            "RESPONSE:",
-            response.text
-        )
+        print("PENDING LOOKUP:", user_id, response.status_code, response.text)
 
         if response.status_code != 200:
             return None
@@ -569,18 +632,11 @@ def delete_pending_download(user_id):
         response = requests.delete(
             f"{SUPABASE_URL}/rest/v1/pending_downloads",
             headers=HEADERS,
-            params={
-                "user_id": f"eq.{user_id}"
-            },
+            params={"user_id": f"eq.{user_id}"},
             timeout=30
         )
 
-        print(
-            "PENDING DELETE:",
-            response.status_code,
-            response.text
-        )
-
+        print("PENDING DELETE:", response.status_code, response.text)
         return response.status_code in (200, 204)
 
     except Exception as error:
@@ -605,12 +661,7 @@ def has_user_requested_once(user_id):
             timeout=30
         )
 
-        print(
-            "ONE-TIME REQUEST CHECK:",
-            user_id,
-            response.status_code,
-            response.text
-        )
+        print("ONE-TIME REQUEST CHECK:", user_id, response.status_code, response.text)
 
         if response.status_code != 200:
             return None
@@ -628,88 +679,44 @@ def save_user_request_once(user_id):
             f"{SUPABASE_URL}/rest/v1/user_request_once",
             headers={
                 **HEADERS,
-                "Prefer": "resolution=ignore-duplicates,return=representation"
+                "Prefer": "resolution=ignore-duplicates,return=minimal"
             },
-            params={
-                "on_conflict": "user_id"
-            },
-            json={
-                "user_id": int(user_id)
-            },
+            params={"on_conflict": "user_id"},
+            json={"user_id": int(user_id)},
             timeout=30
         )
 
-        print(
-            "ONE-TIME REQUEST SAVE:",
-            user_id,
-            response.status_code,
-            response.text
-        )
-
-        if response.status_code not in (200, 201):
-            return False
-
-        try:
-            rows = response.json()
-            return isinstance(rows, list) and len(rows) > 0
-        except Exception:
-            return False
+        print("ONE-TIME REQUEST SAVE:", user_id, response.status_code, response.text)
+        return response.status_code in (200, 201, 204)
 
     except Exception as error:
         print("ONE-TIME REQUEST SAVE ERROR:", error)
         return False
 
 
-def delete_user_request_once(user_id):
-    try:
-        response = requests.delete(
-            f"{SUPABASE_URL}/rest/v1/user_request_once",
-            headers=HEADERS,
-            params={
-                "user_id": f"eq.{user_id}"
-            },
-            timeout=30
-        )
-
-        print(
-            "ONE-TIME REQUEST ROLLBACK:",
-            user_id,
-            response.status_code,
-            response.text
-        )
-
-        return response.status_code in (200, 204)
-
-    except Exception as error:
-        print("ONE-TIME REQUEST ROLLBACK ERROR:", error)
-        return False
-
-
 # --------------------------------
-# FOUR PREMIUM DOWNLOAD BUTTONS
+# FOUR DOWNLOAD BUTTONS
 # --------------------------------
 
 def get_buttons(movie_id):
-    deep_link = (
-        f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
-    )
+    deep_link = f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
 
     return {
         "inline_keyboard": [
             [{
-                "text": "💎 PREMIUM | 400MB DOWNLOAD",
+                "text": "⚡ 🔻 400MB | 𝐇𝐃 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃",
                 "url": deep_link
             }],
             [{
-                "text": "💎 PREMIUM | 700MB DOWNLOAD",
+                "text": "⚡ 🔻 700MB | 𝐅𝐔𝐋𝐋 𝐇𝐃",
                 "url": deep_link
             }],
             [{
-                "text": "🎬 PREMIUM | 1.2GB 720P",
+                "text": "🔥 🔻 1.2GB | 𝟕𝟐𝟎𝐏 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃",
                 "url": deep_link
             }],
             [{
-                "text": "🎬 PREMIUM | 2.5GB 1080P",
+                "text": "💎 🔻 2.5GB | 𝟏𝟎𝟖𝟎𝐏 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃",
                 "url": deep_link
             }]
         ]
@@ -734,9 +741,7 @@ def publish_poster(message):
         return
 
     if not caption:
-        send_admin(
-            "❌ ಫೋಟೋ ಜೊತೆಗೆ Movie ಹೆಸರನ್ನು Caption ನಲ್ಲಿ ಹಾಕಿ ಕಳುಹಿಸಿ."
-        )
+        send_admin("❌ ಫೋಟೋ ಜೊತೆಗೆ Movie ಹೆಸರನ್ನು Caption ನಲ್ಲಿ ಹಾಕಿ ಕಳುಹಿಸಿ.")
         return
 
     movie = find_movie(clean_name(caption))
@@ -749,23 +754,22 @@ def publish_poster(message):
         )
         return
 
+    poster_caption = (
+        caption
+        + "\n\n👑 𝐂𝐋𝐈𝐂𝐊 𝐁𝐔𝐓𝐓𝐎𝐍 𝐓𝐎 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 👑"
+    )
+
     result = telegram("sendPhoto", {
         "chat_id": POSTER_CHANNEL_ID,
         "photo": photos[-1]["file_id"],
-        "caption": caption,
+        "caption": poster_caption,
         "reply_markup": get_buttons(movie["id"])
     })
 
     if result.get("ok"):
-        send_admin(
-            "✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n"
-            + clean_name(caption)
-        )
+        send_admin("✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n" + clean_name(caption))
     else:
-        send_admin(
-            "❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n"
-            + str(result)
-        )
+        send_admin("❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n" + str(result))
 
 
 # --------------------------------
@@ -808,13 +812,7 @@ def index_movie_file(message):
         source_message_id
     )
 
-    print(
-        "INDEX RESULT:",
-        movie_name,
-        "MESSAGE ID:",
-        source_message_id,
-        success
-    )
+    print("INDEX RESULT:", movie_name, source_message_id, success)
 
 
 # --------------------------------
@@ -845,10 +843,7 @@ def deliver_movie_to_user(user_id, movie):
     movie_name = movie.get("movie_name", "Movie")
 
     if not source_message_id:
-        print(
-            "DELIVERY FAILED: SOURCE MESSAGE ID MISSING:",
-            movie_name
-        )
+        print("DELIVERY FAILED: SOURCE MESSAGE ID MISSING:", movie_name)
 
         send_admin(
             "❌ ಈ Movie ಗೆ Original Channel Message ID ಇಲ್ಲ.\n"
@@ -874,9 +869,7 @@ def deliver_movie_to_user(user_id, movie):
         )
         return False
 
-    copied_message_id = result.get(
-        "result", {}
-    ).get("message_id")
+    copied_message_id = result.get("result", {}).get("message_id")
 
     if copied_message_id:
         schedule_delete(user_id, copied_message_id)
@@ -891,7 +884,6 @@ def deliver_movie_to_user(user_id, movie):
     )
 
     send_delivery_notice(user_id)
-
     return True
 
 
@@ -904,15 +896,14 @@ def handle_start(message):
     user_id = message.get("from", {}).get("id")
     text = message.get("text", "")
 
-    print(
-        "START RECEIVED:",
-        "CHAT ID:",
-        chat_id,
-        "USER ID:",
-        user_id,
-        "TEXT:",
-        text
-    )
+    print("START RECEIVED:", chat_id, user_id, text)
+
+    if not user_id:
+        return
+
+    # Register every user who starts the bot.
+    if not register_user(user_id):
+        print("WARNING: USER REGISTRATION FAILED:", user_id)
 
     parts = text.split(maxsplit=1)
 
@@ -924,10 +915,7 @@ def handle_start(message):
         return
 
     try:
-        movie_id = int(
-            parts[1].replace("movie_", "", 1)
-        )
-
+        movie_id = int(parts[1].replace("movie_", "", 1))
     except ValueError:
         telegram("sendMessage", {
             "chat_id": chat_id,
@@ -938,15 +926,12 @@ def handle_start(message):
     movie = get_movie_by_id(movie_id)
 
     if not movie:
-        print("START ERROR: MOVIE NOT FOUND:", movie_id)
-
         telegram("sendMessage", {
             "chat_id": chat_id,
             "text": "❌ Movie ಫೈಲ್ ಸಿಗಲಿಲ್ಲ."
         })
         return
 
-    # Check whether this user has already used the one-time request.
     already_requested = has_user_requested_once(user_id)
 
     if already_requested is None:
@@ -956,12 +941,9 @@ def handle_start(message):
         })
         return
 
-    # Previously requested users get the movie directly.
+    # A user who has already sent a real join request gets direct delivery.
     if already_requested:
-        print(
-            "USER ALREADY USED REQUEST BUTTON. DIRECT DELIVERY:",
-            user_id
-        )
+        print("USER ALREADY REQUESTED. DIRECT DELIVERY:", user_id)
 
         delivered = deliver_movie_to_user(user_id, movie)
 
@@ -970,40 +952,17 @@ def handle_start(message):
 
         return
 
-    # Save selected movie before showing the first request button.
+    # Not yet requested: keep the selected movie pending.
     saved = save_pending_download(user_id, movie_id)
 
     if not saved:
-        print("START ERROR: PENDING SAVE FAILED")
-
         telegram("sendMessage", {
             "chat_id": chat_id,
             "text": "❌ Movie ಆಯ್ಕೆ ಉಳಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
         })
         return
 
-    # Reserve the one-time request for this user.
-    claimed = save_user_request_once(user_id)
-
-    if not claimed:
-        print(
-            "ONE-TIME REQUEST COULD NOT BE CLAIMED:",
-            user_id
-        )
-
-        telegram("sendMessage", {
-            "chat_id": chat_id,
-            "text": "❌ Request ಉಳಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
-        })
-        return
-
-    print(
-        "FIRST REQUEST BUTTON:",
-        "USER:",
-        user_id,
-        "MOVIE:",
-        movie_id
-    )
+    print("SHOWING REQUEST BUTTON:", user_id, movie_id)
 
     join_message = telegram("sendMessage", {
         "chat_id": chat_id,
@@ -1028,7 +987,6 @@ def handle_start(message):
     if not join_message.get("ok"):
         print("JOIN MESSAGE SEND FAILED:", join_message)
 
-        delete_user_request_once(user_id)
         delete_pending_download(user_id)
 
         send_admin(
@@ -1038,24 +996,15 @@ def handle_start(message):
         )
         return
 
-    join_message_id = join_message.get(
-        "result", {}
-    ).get("message_id")
+    join_message_id = join_message.get("result", {}).get("message_id")
 
     if join_message_id:
-        update_pending_join_message(
-            user_id,
-            chat_id,
-            join_message_id
-        )
-
-        # Backup deletion after five minutes if no request arrives.
+        update_pending_join_message(user_id, chat_id, join_message_id)
         schedule_delete(chat_id, join_message_id)
 
 
 # --------------------------------
-# JOIN REQUEST: DELETE MESSAGE + SEND FILE
-# NO AUTO APPROVAL
+# JOIN REQUEST: REAL REQUEST ONLY
 # --------------------------------
 
 def handle_join_request(join_request):
@@ -1070,15 +1019,10 @@ def handle_join_request(join_request):
     print("REQUEST CHANNEL ID:", received_channel_id)
     print("EXPECTED CHANNEL ID:", MOVIE_CHANNEL_ID)
     print("REQUEST USER ID:", user_id)
-    print("REQUEST USERNAME:", user.get("username"))
     print("--------------------------------")
 
     if str(received_channel_id) != str(MOVIE_CHANNEL_ID):
-        print(
-            "JOIN REQUEST IGNORED: CHANNEL ID DOES NOT MATCH",
-            received_channel_id,
-            MOVIE_CHANNEL_ID
-        )
+        print("JOIN REQUEST IGNORED: CHANNEL ID DOES NOT MATCH")
         return
 
     if not user_id:
@@ -1089,33 +1033,26 @@ def handle_join_request(join_request):
 
     if not pending:
         print("NO PENDING MOVIE FOR USER:", user_id)
-
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ, ಆದರೆ Pending Movie ಸಿಗಲಿಲ್ಲ.\n"
             f"User ID: {user_id}"
         )
         return
 
-    # Delete the request instruction immediately after the join request.
+    # This is the actual request event. Mark the user only now.
+    if not save_user_request_once(user_id):
+        send_admin(
+            "❌ ನಿಜವಾದ Join Request ಬಂದರೂ User Request Status ಉಳಿಸಲಾಗಲಿಲ್ಲ.\n"
+            f"User ID: {user_id}"
+        )
+        return
+
+    # Delete the request instruction immediately.
     join_chat_id = pending.get("join_chat_id")
     join_message_id = pending.get("join_message_id")
 
     if join_chat_id and join_message_id:
-        print(
-            "DELETING REQUEST MESSAGE:",
-            join_chat_id,
-            join_message_id
-        )
-
-        delete_telegram_message(
-            join_chat_id,
-            join_message_id
-        )
-    else:
-        print(
-            "REQUEST MESSAGE ID NOT FOUND:",
-            user_id
-        )
+        delete_telegram_message(join_chat_id, join_message_id)
 
     movie_id = pending.get("movie_id")
 
@@ -1123,19 +1060,9 @@ def handle_join_request(join_request):
         print("PENDING ROW HAS NO MOVIE ID:", pending)
         return
 
-    print(
-        "PENDING MOVIE FOUND:",
-        "USER:",
-        user_id,
-        "MOVIE:",
-        movie_id
-    )
-
     movie = get_movie_by_id(movie_id)
 
     if not movie:
-        print("MOVIE NOT FOUND IN DATABASE:", movie_id)
-
         send_admin(
             "❌ Pending Movie Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n"
             f"User ID: {user_id}\n"
@@ -1143,18 +1070,7 @@ def handle_join_request(join_request):
         )
         return
 
-    print(
-        "MOVIE FOUND:",
-        movie.get("movie_name"),
-        "FILE TYPE:",
-        movie.get("file_type"),
-        "SOURCE MESSAGE ID:",
-        movie.get("source_message_id")
-    )
-
-    # IMPORTANT:
-    # Do not approve the join request.
-    # Send the movie immediately even while the request is pending.
+    # Do not approve the join request. Send the movie immediately.
     delivered = deliver_movie_to_user(user_id, movie)
 
     if delivered:
@@ -1167,9 +1083,12 @@ def handle_join_request(join_request):
             "Join Request ಅನ್ನು Bot approve ಮಾಡಿಲ್ಲ."
         )
     else:
-        print(
-            "MOVIE NOT DELIVERED. PENDING ROW KEPT FOR RETRY:",
-            user_id
+        print("MOVIE DELIVERY FAILED. REQUEST STATE KEPT:", user_id)
+        send_admin(
+            "⚠️ Join Request ಬಂದಿದೆ. User Request Status ಉಳಿಸಲಾಗಿದೆ.\n"
+            "ಫೈಲ್ ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.\n"
+            f"User ID: {user_id}\n"
+            f"Movie: {movie.get('movie_name')}"
         )
 
 
@@ -1184,7 +1103,6 @@ def home():
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-
     print("WEBHOOK REQUEST ARRIVED")
 
     secret = request.headers.get(
@@ -1196,23 +1114,17 @@ def webhook():
         return jsonify({"ok": False}), 403
 
     data = request.get_json(silent=True) or {}
-
     print("WEBHOOK UPDATE RECEIVED. KEYS:", list(data.keys()))
 
     # JOIN REQUEST
     join_request = data.get("chat_join_request")
 
     if join_request:
-        print("WEBHOOK: CHAT JOIN REQUEST UPDATE FOUND")
-
         try:
             handle_join_request(join_request)
         except Exception as error:
             print("JOIN REQUEST HANDLER CRASH:", repr(error))
-
-            send_admin(
-                "❌ Join Request Handler Error:\n" + str(error)
-            )
+            send_admin("❌ Join Request Handler Error:\n" + str(error))
 
         return jsonify({"ok": True})
 
@@ -1224,15 +1136,7 @@ def webhook():
         chat_type = message.get("chat", {}).get("type")
         text = message.get("text", "")
 
-        print(
-            "PRIVATE MESSAGE:",
-            "USER:",
-            user_id,
-            "CHAT TYPE:",
-            chat_type,
-            "TEXT:",
-            text
-        )
+        print("PRIVATE MESSAGE:", user_id, chat_type, text)
 
         if text.startswith("/start"):
             try:
@@ -1245,15 +1149,24 @@ def webhook():
                     "text": "❌ Error ಆಯಿತು. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
                 })
 
-                send_admin(
-                    "❌ Start Handler Error:\n" + str(error)
-                )
+                send_admin("❌ Start Handler Error:\n" + str(error))
 
             return jsonify({"ok": True})
 
+        # Admin-only commands
         if user_id == ADMIN_ID and chat_type == "private":
-            if message.get("photo"):
-                publish_poster(message)
+            try:
+                if text.startswith("/users") or text.startswith("/broadcast"):
+                    handle_admin_command(message)
+                    return jsonify({"ok": True})
+
+                if message.get("photo"):
+                    publish_poster(message)
+                    return jsonify({"ok": True})
+
+            except Exception as error:
+                print("ADMIN HANDLER ERROR:", repr(error))
+                send_admin("❌ Admin Command Error:\n" + str(error))
 
         return jsonify({"ok": True})
 
@@ -1262,20 +1175,15 @@ def webhook():
 
     if channel_post:
         source_id = channel_post.get("chat", {}).get("id")
-
         print("CHANNEL POST RECEIVED:", source_id)
 
         # INDEX PRIVATE SOURCE MOVIE CHANNEL FILES
         if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
-            print("SOURCE MOVIE CHANNEL FILE RECEIVED")
-
             try:
                 index_movie_file(channel_post)
             except Exception as error:
                 print("MOVIE INDEX ERROR:", repr(error))
-                send_admin(
-                    "❌ Movie Index Error:\n" + str(error)
-                )
+                send_admin("❌ Movie Index Error:\n" + str(error))
 
             return jsonify({"ok": True})
 
@@ -1328,7 +1236,6 @@ def setup_webhook():
             f"{API}/getWebhookInfo",
             timeout=30
         )
-
         print("WEBHOOK INFO:", info.text)
 
     except Exception as error:
