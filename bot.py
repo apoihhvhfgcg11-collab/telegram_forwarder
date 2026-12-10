@@ -922,13 +922,49 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
+# FILE SIZE SORTING
+# --------------------------------
+
+def get_file_size_bytes(file_name):
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
+        str(file_name or ""),
+        re.IGNORECASE
+    )
+
+    if not match:
+        return None
+
+    size = float(match.group(1))
+    unit = match.group(2).upper()
+
+    multipliers = {
+        "KB": 1024,
+        "MB": 1024 ** 2,
+        "GB": 1024 ** 3,
+        "TB": 1024 ** 4
+    }
+
+    return int(size * multipliers[unit])
+
+
+# --------------------------------
 # DOWNLOAD BUTTONS - ONE BUTTON PER FILE
 # --------------------------------
 
 def get_buttons(movies):
     keyboard = []
 
-    for movie in movies:
+    # Sort from smallest file size to largest file size.
+    sorted_movies = sorted(
+        movies,
+        key=lambda movie: (
+            get_file_size_bytes(movie.get("movie_name")) is None,
+            get_file_size_bytes(movie.get("movie_name")) or 0
+        )
+    )
+
+    for movie in sorted_movies:
         movie_id = movie.get("id")
         movie_name = str(movie.get("movie_name") or "Movie").strip()
 
@@ -939,7 +975,6 @@ def get_buttons(movies):
             f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
         )
 
-        # Original saved file name on every button
         button_text = "🎬 " + movie_name
 
         if len(button_text) > 64:
