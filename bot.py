@@ -203,7 +203,7 @@ def cleanup_expired_join_messages():
 
 
 # --------------------------------
-# NAME NORMALIZATION
+# KANNADA / ENGLISH TITLE MATCHING
 # --------------------------------
 
 VOWELS = {
@@ -291,7 +291,6 @@ def transliterate(text):
 def normalize(name):
     name = str(name or "")
     name = unicodedata.normalize("NFC", name)
-
     name = clean_name(name).lower()
     name = transliterate(name)
 
@@ -302,39 +301,107 @@ def normalize(name):
 
 
 # --------------------------------
-# MOVIE TITLE GROUP MATCHING
+# REMOVE FILE DETAILS AND GET TITLE
 # --------------------------------
 
-def movie_title_key(name):
-    name = clean_name(name).lower()
-    name = transliterate(name)
+def remove_movie_details(name):
+    name = str(name or "").strip()
+    name = unicodedata.normalize("NFC", name)
 
-    name = re.sub(r"[^a-z0-9]+", " ", name)
-
-    # Remove file sizes
+    # Remove file extension
     name = re.sub(
-        r"\b\d+(?:\.\d+)?\s*(?:mb|gb|kb)\b",
+        r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
+        "",
+        name,
+        flags=re.IGNORECASE
+    )
+
+    # Replace separators
+    name = re.sub(r"[_\-]+", " ", name)
+
+    # Remove leading channel prefix
+    name = re.sub(
+        r"^@?[a-z0-9_.]+\s+file\s+group\s+",
+        "",
+        name,
+        flags=re.IGNORECASE
+    )
+
+    # Remove year in brackets
+    name = re.sub(
+        r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
         " ",
         name
     )
 
-    # Remove technical quality and source tags
+    # Remove file size
+    name = re.sub(
+        r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb)\b",
+        " ",
+        name,
+        flags=re.IGNORECASE
+    )
+
+    # Remove channel labels at the end
+    name = re.sub(
+        r"\bkr\s+filmy\s+kan\b.*$",
+        " ",
+        name,
+        flags=re.IGNORECASE
+    )
+
+    # Remove technical tags
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
         r"hdrip|brrip|bdrip|webrip|web\s*dl|bluray|"
         r"hdtv|dvdrip|hdr|hevc|x264|x265|h264|h265|"
         r"aac|ddp|dts|proper|repack|uncut|"
-        r"amzn|nf|sunxt|zee5|hotstar"
+        r"amzn|nf|sunxt|zee5|hotstar|"
+        r"kannada|english|hindi|tamil|telugu|malayalam|"
         r")\b",
         " ",
-        name
+        name,
+        flags=re.IGNORECASE
     )
+
+    # Remove year tokens
+    name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
     name = re.sub(r"\s+", " ", name).strip()
 
-    return normalize(name)
+    return name
 
+
+# --------------------------------
+# CANONICAL TITLE KEY
+# --------------------------------
+
+def movie_title_key(name):
+    name = remove_movie_details(name)
+
+    # Kannada -> English phonetic form.
+    # English stays English.
+    name = transliterate(name.lower())
+
+    # Remove punctuation but preserve word order.
+    name = re.sub(r"[^a-z0-9]+", " ", name)
+
+    # Normalize repeated vowels:
+    # America / Americaa / ಅಮೇರಿಕಾ
+    # are reduced to comparable spelling.
+    words = []
+
+    for word in name.split():
+        word = re.sub(r"([aeiou])\1+", r"\1", word)
+        words.append(word)
+
+    return " ".join(words).strip()
+
+
+# --------------------------------
+# EXACT MATCH ONLY
+# --------------------------------
 
 def movie_names_match(name1, name2):
     a = movie_title_key(name1)
@@ -343,24 +410,10 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    if a == b:
-        return True
-
-    tokens_a = set(a.split())
-    tokens_b = set(b.split())
-
-    if len(a) >= 4 and len(b) >= 4:
-        if a in b or b in a:
-            return True
-
-    if tokens_a and tokens_b:
-        smaller = tokens_a if len(tokens_a) <= len(tokens_b) else tokens_b
-        larger = tokens_b if len(tokens_a) <= len(tokens_b) else tokens_a
-
-        if len(smaller) >= 1 and smaller.issubset(larger):
-            return True
-
-    return False
+    # No partial match.
+    # No substring match.
+    # No token subset match.
+    return a == b
 
 
 def names_match(typed_name, file_name):
@@ -381,6 +434,8 @@ def extract_poster_title(caption):
 
     if title_match:
         title = title_match.group(1).strip()
+        title = title.lstrip("-–— \u00a0").strip()
+
         print("POSTER TITLE EXTRACTED:", title)
         return clean_name(title)
 
@@ -394,6 +449,7 @@ def extract_poster_title(caption):
     )
 
     title = clean_name(first_line)
+    title = title.lstrip("-–— \u00a0").strip()
 
     print("POSTER TITLE FALLBACK:", title)
 
@@ -722,7 +778,7 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
 
 
 # --------------------------------
-# MOVIE SEARCH - ALL MATCHES
+# MOVIE SEARCH - ALL EXACT MATCHES
 # --------------------------------
 
 def find_movies(typed_name):
@@ -955,7 +1011,6 @@ def get_file_size_bytes(file_name):
 def get_buttons(movies):
     keyboard = []
 
-    # Sort from smallest file size to largest file size.
     sorted_movies = sorted(
         movies,
         key=lambda movie: (
@@ -1050,6 +1105,24 @@ def publish_poster(message):
 # PRIVATE MOVIE CHANNEL INDEXING
 # --------------------------------
 
+def extract_source_movie_title(file_name, caption=""):
+    caption = str(caption or "").strip()
+
+    # Prefer an explicit Title line in caption.
+    title_match = re.search(
+        r"(?im)^\s*(?:🎬\s*)?Title\s*[:：\-]\s*(.*?)\s*$",
+        caption
+    )
+
+    if title_match:
+        title = title_match.group(1).strip()
+        title = title.lstrip("-–— \u00a0").strip()
+        return clean_name(title)
+
+    # Otherwise clean the file name.
+    return remove_movie_details(file_name)
+
+
 def index_movie_file(message):
     document = message.get("document")
     video = message.get("video")
@@ -1058,6 +1131,8 @@ def index_movie_file(message):
     file_id = None
     file_type = None
     file_name = ""
+
+    caption = message.get("caption", "").strip()
 
     if document:
         file_id = document.get("file_id")
@@ -1072,8 +1147,6 @@ def index_movie_file(message):
     elif photos:
         file_id = photos[-1].get("file_id")
         file_type = "photo"
-
-        caption = message.get("caption", "").strip()
         file_name = extract_poster_title(caption)
 
     else:
@@ -1081,15 +1154,17 @@ def index_movie_file(message):
         return
 
     if not file_name:
-        file_name = message.get("caption", "")
+        file_name = caption
 
-    movie_name = clean_name(file_name)
+    movie_name = extract_source_movie_title(file_name, caption)
 
     if not movie_name:
         print("INDEX SKIPPED: MOVIE NAME MISSING")
         return
 
     source_message_id = message.get("message_id")
+
+    print("CLEAN MOVIE TITLE:", movie_name)
 
     success = save_movie(
         movie_name,
@@ -1112,7 +1187,6 @@ def index_movie_file(message):
 # --------------------------------
 
 def send_delivery_notice(user_id):
-
     notice = (
         "⚡📥 <b>Please forward the file as soon as possible!</b>\n\n"
         "⏳ The file will be automatically deleted after 5 minutes.\n\n"
@@ -1127,7 +1201,8 @@ def send_delivery_notice(user_id):
 
     result = telegram("sendMessage", {
         "chat_id": user_id,
-        "text": notice
+        "text": notice,
+        "parse_mode": "HTML"
     })
 
     schedule_delete_result(result, user_id)
