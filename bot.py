@@ -971,82 +971,73 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE - SUPABASE FIRST
-# NO TELEGRAM getFile API
+# FILE SIZE - SUPABASE FILE SIZE
 # --------------------------------
 
-def parse_file_size(value):
-    match = re.search(
-        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
-        str(value or ""),
-        re.IGNORECASE
-    )
-
-    if not match:
-        return None
-
-    size = float(match.group(1))
-    unit = match.group(2).upper()
-
-    multipliers = {
-        "KB": 1024,
-        "MB": 1024 ** 2,
-        "GB": 1024 ** 3,
-        "TB": 1024 ** 4
-    }
-
-    return int(size * multipliers[unit])
+FILE_SIZE_CACHE = {}
 
 
 def get_file_size_bytes(movie, poster_caption=""):
     if isinstance(movie, dict):
+        file_size = movie.get("file_size") or 0
         file_name = movie.get("movie_name", "")
+    else:
+        file_size = 0
+        file_name = str(movie or "")
 
-        # First: use exact file size saved in Supabase.
-        saved_size = movie.get("file_size")
+    # First: use exact file size saved in Supabase.
+    try:
+        file_size = int(file_size or 0)
 
-        try:
-            saved_size = int(saved_size or 0)
-        except (TypeError, ValueError):
-            saved_size = 0
-
-        if saved_size > 0:
+        if file_size > 0:
             print(
                 "SUPABASE FILE SIZE:",
                 file_name,
-                saved_size,
+                file_size,
                 "bytes"
             )
-            return saved_size
+            return file_size
 
-    else:
-        file_name = str(movie or "")
+    except (TypeError, ValueError):
+        pass
 
     # Second: fallback to size written in poster caption.
-    caption_size = parse_file_size(poster_caption)
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
+        str(poster_caption or ""),
+        re.IGNORECASE
+    )
 
-    if caption_size:
-        print(
-            "POSTER CAPTION FILE SIZE:",
+    # Third: fallback to size written in movie filename.
+    if not match:
+        match = re.search(
+            r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
             file_name,
-            caption_size,
+            re.IGNORECASE
+        )
+
+    if match:
+        size = float(match.group(1))
+        unit = match.group(2).upper()
+
+        multipliers = {
+            "KB": 1024,
+            "MB": 1024 ** 2,
+            "GB": 1024 ** 3,
+            "TB": 1024 ** 4
+        }
+
+        file_size = int(size * multipliers[unit])
+
+        print(
+            "FALLBACK FILE SIZE:",
+            file_name,
+            file_size,
             "bytes"
         )
-        return caption_size
 
-    # Third: fallback to size written in filename.
-    filename_size = parse_file_size(file_name)
+        return file_size
 
-    if filename_size:
-        print(
-            "FILENAME FILE SIZE:",
-            file_name,
-            filename_size,
-            "bytes"
-        )
-        return filename_size
-
-    print("FILE SIZE NOT AVAILABLE:", file_name)
     return None
 
 
@@ -1093,6 +1084,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
+    # Get each file size from Supabase.
     movie_sizes = {}
 
     for movie in movies:
@@ -1102,6 +1094,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             poster_caption
         )
 
+    # Sort by actual file size.
     sorted_movies = sorted(
         movies,
         key=lambda movie: (
@@ -1129,8 +1122,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
         if file_size is not None:
             size_mb = file_size / (1024 * 1024)
-            formatted_mb = f"{size_mb:.2f}".rstrip("0").rstrip(".")
-            size_text = f"{formatted_mb} MB"
+            size_text = f"{size_mb:.2f} MB"
 
         suffix_parts = []
 
@@ -1151,13 +1143,14 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             button_text += " | " + suffix
 
         # Telegram button text maximum: 64 characters.
-        # Preserve MB at the end.
+        # Preserve the MB value at the end.
         if len(button_text) > 64:
             available_title_length = 64 - len("🎬 ")
 
             if suffix:
                 available_title_length -= len(" | " + suffix)
 
+            # If metadata is long, shorten language first.
             if available_title_length < 1 and language:
                 fixed_parts = []
 
@@ -1197,6 +1190,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             if suffix:
                 button_text += " | " + suffix
 
+            # Final safety limit.
             if len(button_text) > 64:
                 button_text = button_text[:64]
 
@@ -1342,20 +1336,20 @@ def index_movie_file(message):
     if document:
         file_id = document.get("file_id")
         file_name = document.get("file_name", "")
-        file_type = "document"
         file_size = document.get("file_size") or 0
+        file_type = "document"
 
     elif video:
         file_id = video.get("file_id")
         file_name = video.get("file_name", "")
-        file_type = "video"
         file_size = video.get("file_size") or 0
+        file_type = "video"
 
     elif photos:
         file_id = photos[-1].get("file_id")
+        file_size = photos[-1].get("file_size") or 0
         file_type = "photo"
         file_name = extract_poster_title(caption)
-        file_size = photos[-1].get("file_size") or 0
 
     else:
         print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
