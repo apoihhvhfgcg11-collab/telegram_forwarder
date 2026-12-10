@@ -293,38 +293,43 @@ def transliterate(text):
 
 
 # --------------------------------
-# REMOVE FILE DETAILS
+# REMOVE FILE DETAILS / NOISE
 # --------------------------------
 
 def remove_movie_details(name):
-    name = unicodedata.normalize("NFC", str(name or "")).strip()
+    name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
+    # Remove @username tags wherever they occur.
     name = re.sub(
         r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
         " ",
         name
     )
 
+    # Remove video extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
-        "",
+        " ",
         name,
         flags=re.IGNORECASE
     )
 
+    # Remove channel/group tags.
     name = re.sub(
         r"(?i)\b[a-z0-9_.]+\s+file\s+group\b",
         " ",
         name
     )
 
+    # Remove year in brackets.
     name = re.sub(
         r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
         " ",
         name
     )
 
+    # Remove file sizes.
     name = re.sub(
         r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb)\b",
         " ",
@@ -332,6 +337,7 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
+    # Remove technical tags and language tags.
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
@@ -339,15 +345,19 @@ def remove_movie_details(name):
         r"hdtv|dvdrip|hdr|hevc|x264|x265|h264|h265|"
         r"aac|ddp|dts|proper|repack|uncut|"
         r"amzn|nf|sunxt|zee5|hotstar|"
-        r"kannada|english|hindi|tamil|telugu|malayalam"
+        r"kannada|english|hindi|tamil|telugu|malayalam|"
+        r"ಕನ್ನಡ|ಇಂಗ್ಲಿಷ್|ಹಿಂದಿ|ತಮಿಳು|ತೆಲುಗು|ಮಲಯಾಳಂ|"
+        r"kr|filmy|kan"
         r")\b",
         " ",
         name,
         flags=re.IGNORECASE
     )
 
+    # Remove years.
     name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
+    # Convert punctuation, symbols and emojis into spaces.
     cleaned = []
 
     for ch in name:
@@ -358,7 +368,12 @@ def remove_movie_details(name):
         else:
             cleaned.append(" ")
 
-    return re.sub(r"\s+", " ", "".join(cleaned)).strip()
+    name = re.sub(r"\s+", " ", "".join(cleaned)).strip()
+
+    # Remove a stray standalone V at the end of noisy filenames.
+    name = re.sub(r"\s+v$", "", name, flags=re.IGNORECASE).strip()
+
+    return name
 
 
 # --------------------------------
@@ -369,16 +384,19 @@ def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
+    # Kannada / English spelling normalization.
     name = re.sub(r"c(?=[aou])", "k", name)
     name = re.sub(r"c(?=[ei])", "s", name)
     name = name.replace("ph", "f")
     name = name.replace("v", "w")
 
+    # Ignore all remaining punctuation and symbols.
     name = re.sub(r"[^a-z0-9]+", " ", name)
 
     words = []
 
     for word in name.split():
+        # Normalize repeated vowels.
         word = re.sub(r"([aeiou])\1+", r"\1", word)
         words.append(word)
 
@@ -392,19 +410,33 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
+    # Exact normalized title match.
     if a == b:
         return True
 
+    # Ignore spaces, dots, symbols and separators.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
-    compact_a = re.sub(r"c(?=[aou])", "k", compact_a)
-    compact_a = re.sub(r"c(?=[ei])", "s", compact_a)
+    if compact_a and compact_a == compact_b:
+        return True
 
-    compact_b = re.sub(r"c(?=[aou])", "k", compact_b)
-    compact_b = re.sub(r"c(?=[ei])", "s", compact_b)
+    # Allow a complete multi-word movie title to appear as a
+    # separate phrase inside a filename containing extra tags.
+    words_a = a.split()
+    words_b = b.split()
 
-    return bool(compact_a and compact_a == compact_b)
+    if len(words_a) >= 2 and len(words_a) <= len(words_b):
+        for i in range(len(words_b) - len(words_a) + 1):
+            if words_b[i:i + len(words_a)] == words_a:
+                return True
+
+    if len(words_b) >= 2 and len(words_b) <= len(words_a):
+        for i in range(len(words_a) - len(words_b) + 1):
+            if words_a[i:i + len(words_b)] == words_b:
+                return True
+
+    return False
 
 
 def names_match(typed_name, file_name):
@@ -776,7 +808,7 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
 
 
 # --------------------------------
-# MOVIE SEARCH - EXACT NORMALIZED MATCHES
+# MOVIE SEARCH
 # --------------------------------
 
 def find_movies(typed_name):
@@ -987,7 +1019,6 @@ def get_file_size_bytes(movie):
     if file_id and file_id in FILE_SIZE_CACHE:
         return FILE_SIZE_CACHE[file_id]
 
-    # Get actual file size from Telegram.
     if file_id:
         try:
             response = requests.get(
@@ -1019,7 +1050,6 @@ def get_file_size_bytes(movie):
         except Exception as error:
             print("FILE SIZE LOOKUP ERROR:", error)
 
-    # Fallback: read size from filename if available.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
         file_name,
@@ -1085,14 +1115,12 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
-    # Get each file size from Telegram.
     movie_sizes = {}
 
     for movie in movies:
         movie_id = movie.get("id")
         movie_sizes[movie_id] = get_file_size_bytes(movie)
 
-    # Sort by actual file size.
     sorted_movies = sorted(
         movies,
         key=lambda movie: (
@@ -1107,6 +1135,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
         if not movie_id:
             continue
 
+        # Clean symbols, emojis and usernames from visible title.
         display_title = remove_movie_details(
             poster_movie_name or movie.get("movie_name") or "Movie"
         )
@@ -1115,7 +1144,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             display_title = "Movie"
 
         file_size = movie_sizes.get(movie_id)
-
         size_text = ""
 
         if file_size is not None:
@@ -1134,21 +1162,17 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             suffix_parts.append(size_text)
 
         suffix = " | ".join(suffix_parts)
-
         button_text = "🎬 " + display_title
 
         if suffix:
             button_text += " | " + suffix
 
-        # Telegram button text maximum: 64 characters.
-        # Preserve the MB value at the end.
         if len(button_text) > 64:
             available_title_length = 64 - len("🎬 ")
 
             if suffix:
                 available_title_length -= len(" | " + suffix)
 
-            # If metadata is long, shorten language first.
             if available_title_length < 1 and language:
                 fixed_parts = []
 
@@ -1188,7 +1212,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             if suffix:
                 button_text += " | " + suffix
 
-            # Final safety limit.
             if len(button_text) > 64:
                 button_text = button_text[:64]
 
