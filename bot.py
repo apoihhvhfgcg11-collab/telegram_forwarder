@@ -274,12 +274,13 @@ def transliterate(text):
 # --------------------------------
 
 def remove_movie_details(name):
-    name = unicodedata.normalize("NFKC", str(name or "")).strip()
+    name = str(name or "").strip()
+    name = unicodedata.normalize("NFC", name)
 
-    # Remove @usernames anywhere in the filename/caption.
-    name = re.sub(r"(?<!\w)@[A-Za-z0-9_]{2,}", " ", name)
+    # Use only the first line (movie filenames/captions may contain links below).
+    name = name.split("\n", 1)[0].strip()
 
-    # Remove file extension.
+    # Remove common video extensions.
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
         "",
@@ -287,39 +288,24 @@ def remove_movie_details(name):
         flags=re.IGNORECASE
     )
 
-    # Remove channel label if it remains at the beginning.
-    name = re.sub(
-        r"^\s*file\s+group\s+",
-        "",
-        name,
-        flags=re.IGNORECASE
-    )
+    # Remove Telegram handles wherever they appear (e.g. @vhfgff).
+    name = re.sub(r"(?<![\w])@[A-Za-z0-9_]{2,}", " ", name)
 
-    # Remove year in brackets, then standalone year tokens.
+    # Remove channel branding phrases, but keep the actual movie title.
     name = re.sub(
-        r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
+        r"(?i)\b[a-z0-9_.]+\s+file\s+group\b",
         " ",
         name
     )
-    name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
-    # Remove file size.
+    # Remove bracketed years, file sizes and common release metadata.
+    name = re.sub(r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]", " ", name)
     name = re.sub(
         r"\b\d+(?:\.\d+)?\s*(?:kb|mb|gb|tb)\b",
         " ",
         name,
         flags=re.IGNORECASE
     )
-
-    # Remove channel labels at the end.
-    name = re.sub(
-        r"\bkr\s+filmy\s+kan\b.*$",
-        " ",
-        name,
-        flags=re.IGNORECASE
-    )
-
-    # Remove technical tags and language labels.
     name = re.sub(
         r"\b(?:"
         r"360p|480p|540p|720p|1080p|1440p|2160p|4k|8k|"
@@ -327,21 +313,27 @@ def remove_movie_details(name):
         r"hdtv|dvdrip|hdr|hevc|x264|x265|h264|h265|"
         r"aac|ddp|dts|proper|repack|uncut|"
         r"amzn|nf|sunxt|zee5|hotstar|"
-        r"kannada|english|hindi|tamil|telugu|malayalam|"
-        r"hq|"
+        r"kannada|english|hindi|tamil|telugu|malayalam"
         r")\b",
         " ",
         name,
         flags=re.IGNORECASE
     )
+    name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
 
-    # Convert punctuation/symbols (including × ± • ° % : ' _ = ÷) to spaces.
-    name = "".join(
-        " " if unicodedata.category(ch).startswith(("P", "S")) else ch
-        for ch in name
-    )
+    # Keep Unicode letters and digits; convert every punctuation mark,
+    # symbol, emoji and decorative character into a separator.
+    cleaned = []
+    for ch in name:
+        category = unicodedata.category(ch)
+        if category.startswith(("L", "N", "M")):
+            cleaned.append(ch)
+        else:
+            cleaned.append(" ")
 
-    return re.sub(r"\s+", " ", name).strip()
+    name = "".join(cleaned)
+    name = re.sub(r"\s+", " ", name).strip()
+    return name
 
 
 # --------------------------------
@@ -349,32 +341,27 @@ def remove_movie_details(name):
 # --------------------------------
 
 def movie_title_key(name):
-    name = remove_movie_details(name).lower()
+    name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
-    # English C pronunciation: America -> Amerika.
+    # Normalize common English/Kannada phonetic spelling differences.
+    # Example: English "America" -> "amerika", Kannada "ಅಮೇರಿಕಾ" -> "amerika".
     name = re.sub(r"c(?=[aou])", "k", name)
-    name = re.sub(r"c(?=[eiy])", "s", name)
+    name = re.sub(r"c(?=[ei])", "s", name)
+    name = name.replace("ph", "f")
+    name = name.replace("v", "w")
 
-    # Keep letters and digits; punctuation is already separated.
+    # Remove all remaining punctuation/symbols, including emoji.
     name = re.sub(r"[^a-z0-9]+", " ", name)
 
     words = []
     for word in name.split():
-        # Normalize repeated vowels: ಅಮೇರಿಕಾ -> amerika.
+        # Collapse long vowel spellings and repeated consonants.
         word = re.sub(r"([aeiou])\1+", r"\1", word)
         words.append(word)
 
     return " ".join(words).strip()
 
-
-def normalize(name):
-    return movie_title_key(name)
-
-
-# --------------------------------
-# EXACT MATCH ONLY
-# --------------------------------
 
 def movie_names_match(name1, name2):
     a = movie_title_key(name1)
@@ -383,7 +370,21 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    return a == b
+    if a == b:
+        return True
+
+    # Also accept decorative separators inserted between letters:
+    # "A×m•e°r_i'c%a" == "America".
+    compact_a = re.sub(r"[^a-z0-9]", "", a)
+    compact_b = re.sub(r"[^a-z0-9]", "", b)
+
+    # Apply phonetic spelling rules again after joining symbol-separated letters.
+    compact_a = re.sub(r"c(?=[aou])", "k", compact_a)
+    compact_a = re.sub(r"c(?=[ei])", "s", compact_a)
+    compact_b = re.sub(r"c(?=[aou])", "k", compact_b)
+    compact_b = re.sub(r"c(?=[ei])", "s", compact_b)
+
+    return bool(compact_a and compact_a == compact_b)
 
 
 def names_match(typed_name, file_name):
