@@ -2,6 +2,7 @@ import os
 import re
 import time
 import hashlib
+import threading
 import requests
 from flask import Flask, request, jsonify
 
@@ -21,7 +22,17 @@ DESTINATION_IDS = [
     int(os.environ["CHANNEL_4_ID"])
 ]
 
+# Private source channel containing original movie files
+SOURCE_MOVIE_CHANNEL_ID = int(
+    os.environ.get(
+        "SOURCE_MOVIE_CHANNEL_ID",
+        "-1006026282209"
+    )
+)
+
+# Channel where users send join requests
 MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
+
 POSTER_CHANNEL_ID = int(os.environ["POSTER_CHANNEL_ID"])
 ADMIN_ID = int(os.environ["ADMIN_ID"])
 
@@ -67,10 +78,62 @@ HEADERS = {
 if not SUPABASE_KEY.startswith("sb_secret_"):
     HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
+AUTO_DELETE_SECONDS = 300
+
 print("Bot starting...")
-print("Movie Channel ID:", MOVIE_CHANNEL_ID)
+print("Source Movie Channel ID:", SOURCE_MOVIE_CHANNEL_ID)
+print("Join Request Channel ID:", MOVIE_CHANNEL_ID)
 print("Poster Channel ID:", POSTER_CHANNEL_ID)
 print("Supabase URL:", SUPABASE_URL)
+
+
+# --------------------------------
+# AUTO DELETE
+# --------------------------------
+
+def delete_telegram_message(chat_id, message_id):
+    if not chat_id or not message_id:
+        return
+
+    try:
+        result = telegram("deleteMessage", {
+            "chat_id": chat_id,
+            "message_id": message_id
+        })
+
+        print(
+            "AUTO DELETE RESULT:",
+            chat_id,
+            message_id,
+            result
+        )
+
+    except Exception as error:
+        print("AUTO DELETE ERROR:", error)
+
+
+def schedule_delete(chat_id, message_id):
+    if not chat_id or not message_id:
+        return
+
+    timer = threading.Timer(
+        AUTO_DELETE_SECONDS,
+        delete_telegram_message,
+        args=(chat_id, message_id)
+    )
+
+    timer.daemon = True
+    timer.start()
+
+
+def schedule_delete_result(result, chat_id):
+    if result and result.get("ok"):
+        message_id = result.get(
+            "result", {}
+        ).get("message_id")
+
+        if message_id:
+            schedule_delete(chat_id, message_id)
 
 
 # --------------------------------
@@ -232,6 +295,32 @@ def send_admin(text):
 
 
 # --------------------------------
+# MEMBERSHIP CHECK
+# --------------------------------
+
+def check_user_membership(user_id):
+    result = telegram("getChatMember", {
+        "chat_id": MOVIE_CHANNEL_ID,
+        "user_id": user_id
+    })
+
+    if not result.get("ok"):
+        print("MEMBERSHIP CHECK FAILED:", result)
+        return None
+
+    member = result.get("result", {})
+    status = member.get("status")
+
+    if status in ("creator", "administrator", "member"):
+        return True
+
+    if status == "restricted" and member.get("is_member"):
+        return True
+
+    return False
+
+
+# --------------------------------
 # SUPABASE MOVIES
 # --------------------------------
 
@@ -241,7 +330,7 @@ def get_movies():
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type",
+                "select": "id,movie_name,file_id,file_type,source_message_id",
                 "limit": "10000"
             },
             timeout=30
@@ -268,7 +357,7 @@ def get_movie_by_id(movie_id):
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type",
+                "select": "id,movie_name,file_id,file_type,source_message_id",
                 "id": f"eq.{movie_id}",
                 "limit": "1"
             },
@@ -291,7 +380,7 @@ def get_movie_by_id(movie_id):
         return None
 
 
-def save_movie(movie_name, file_id, file_type):
+def save_movie(movie_name, file_id, file_type, source_message_id):
     movie_name = clean_name(movie_name)
 
     if not movie_name:
@@ -313,7 +402,8 @@ def save_movie(movie_name, file_id, file_type):
                     json={
                         "movie_name": movie_name,
                         "file_id": file_id,
-                        "file_type": file_type
+                        "file_type": file_type,
+                        "source_message_id": source_message_id
                     },
                     timeout=30
                 )
@@ -337,7 +427,8 @@ def save_movie(movie_name, file_id, file_type):
             json={
                 "movie_name": movie_name,
                 "file_id": file_id,
-                "file_type": file_type
+                "file_type": file_type,
+                "source_message_id": source_message_id
             },
             timeout=30
         )
@@ -478,7 +569,7 @@ def delete_pending_download(user_id):
 
 
 # --------------------------------
-# FOUR DOWNLOAD BUTTONS
+# FOUR PREMIUM DOWNLOAD BUTTONS
 # --------------------------------
 
 def get_buttons(movie_id):
@@ -489,19 +580,19 @@ def get_buttons(movie_id):
     return {
         "inline_keyboard": [
             [{
-                "text": "🔻400MB Download",
+                "text": "💎 PREMIUM | 400MB DOWNLOAD",
                 "url": deep_link
             }],
             [{
-                "text": "🔻700MB Download",
+                "text": "💎 PREMIUM | 700MB DOWNLOAD",
                 "url": deep_link
             }],
             [{
-                "text": "🔻1.2GB 720P Download",
+                "text": "🎬 PREMIUM | 1.2GB 720P",
                 "url": deep_link
             }],
             [{
-                "text": "🔻2.5GB 1080P Download",
+                "text": "🎬 PREMIUM | 2.5GB 1080P",
                 "url": deep_link
             }]
         ]
@@ -591,13 +682,108 @@ def index_movie_file(message):
         print("FILENAME MISSING")
         return
 
-    success = save_movie(movie_name, file_id, file_type)
+    source_message_id = message.get("message_id")
 
-    print("INDEX RESULT:", movie_name, success)
+    success = save_movie(
+        movie_name,
+        file_id,
+        file_type,
+        source_message_id
+    )
+
+    print(
+        "INDEX RESULT:",
+        movie_name,
+        "MESSAGE ID:",
+        source_message_id,
+        success
+    )
 
 
 # --------------------------------
-# START: ONLY JOIN REQUEST BUTTON
+# SEND FILE + NOTICE
+# --------------------------------
+
+def send_delivery_notice(user_id):
+    notice = (
+        "🎬 MOVIE FILE RECEIVED!\n\n"
+        "📥 Please Forward the file quickly.\n\n"
+        "⏳ This file and message will be automatically deleted after 5 minutes.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "🎬 ಸಿನಿಮಾ ಫೈಲ್ ಬಂದಿದೆ!\n\n"
+        "📥 ದಯವಿಟ್ಟು ಫೈಲ್ ಅನ್ನು ಬೇಗನೆ Forward ಮಾಡಿಕೊಳ್ಳಿ.\n\n"
+        "⏳ ಈ ಫೈಲ್ ಮತ್ತು ಮೆಸೇಜ್ 5 ನಿಮಿಷಗಳ ನಂತರ ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ."
+    )
+
+    result = telegram("sendMessage", {
+        "chat_id": user_id,
+        "text": notice
+    })
+
+    schedule_delete_result(result, user_id)
+
+
+def deliver_movie_to_user(user_id, movie):
+    source_message_id = movie.get("source_message_id")
+    movie_name = movie.get("movie_name", "Movie")
+
+    if not source_message_id:
+        print(
+            "DELIVERY FAILED: SOURCE MESSAGE ID MISSING:",
+            movie_name
+        )
+
+        send_admin(
+            "❌ ಈ Movie ಗೆ Original Channel Message ID ಇಲ್ಲ.\n"
+            f"Movie: {movie_name}\n\n"
+            "ದಯವಿಟ್ಟು ಆ Movie ಫೈಲ್ ಅನ್ನು Source Movie Channel ಗೆ ಮತ್ತೆ Post ಮಾಡಿ."
+        )
+        return False
+
+    # Copy original message without a forwarded-from header.
+    # Original filename, caption and media are retained.
+    result = telegram("copyMessage", {
+        "chat_id": user_id,
+        "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
+        "message_id": source_message_id
+    })
+
+    if not result.get("ok"):
+        print("COPY MOVIE FAILED:", result)
+
+        send_admin(
+            "❌ Original Movie ಫೈಲ್ Copy ಆಗಲಿಲ್ಲ.\n"
+            f"Movie: {movie_name}\n"
+            f"User ID: {user_id}\n"
+            f"Error: {result}"
+        )
+        return False
+
+    copied_message_id = result.get(
+        "result", {}
+    ).get("message_id")
+
+    # Delete copied file after five minutes.
+    if copied_message_id:
+        schedule_delete(user_id, copied_message_id)
+
+    print(
+        "MOVIE COPIED SUCCESSFULLY:",
+        movie_name,
+        "TO USER:",
+        user_id,
+        "MESSAGE ID:",
+        copied_message_id
+    )
+
+    # Send notice immediately after the file.
+    send_delivery_notice(user_id)
+
+    return True
+
+
+# --------------------------------
+# START COMMAND
 # --------------------------------
 
 def handle_start(message):
@@ -647,6 +833,34 @@ def handle_start(message):
         })
         return
 
+    # Check whether user has already joined.
+    membership = check_user_membership(user_id)
+
+    if membership is None:
+        telegram("sendMessage", {
+            "chat_id": chat_id,
+            "text": (
+                "❌ Membership check ಮಾಡಲು ಆಗಲಿಲ್ಲ.\n"
+                "ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+            )
+        })
+        return
+
+    # Already joined: send file directly.
+    if membership is True:
+        print("USER ALREADY JOINED:", user_id)
+
+        delivered = deliver_movie_to_user(
+            user_id,
+            movie
+        )
+
+        if delivered:
+            delete_pending_download(user_id)
+
+        return
+
+    # New user: save pending movie and show join request button.
     saved = save_pending_download(user_id, movie_id)
 
     if not saved:
@@ -668,84 +882,28 @@ def handle_start(message):
         movie.get("movie_name")
     )
 
-    telegram("sendMessage", {
+    join_message = telegram("sendMessage", {
         "chat_id": chat_id,
-        "text": "\u2063",
+        "text": (
+            "🎬 MOVIE FILE REQUEST\n\n"
+            "👇 Click the button below and send Join Request.\n"
+            "After approval, your movie file will arrive automatically.\n\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "👇 ಕೆಳಗಿನ ಬಟನ್ ಕ್ಲಿಕ್ ಮಾಡಿ Join Request ಕಳುಹಿಸಿ.\n"
+            "Approve ಆದ ತಕ್ಷಣ ನಿಮ್ಮ Movie ಫೈಲ್ ಬರುತ್ತದೆ."
+        ),
         "reply_markup": {
             "inline_keyboard": [[
                 {
-                    "text": "🙋 Join Request",
+                    "text": "💎 REQUEST JOIN MOVIE FILE",
                     "url": CHANNEL_INVITE_LINK
                 }
             ]]
         }
     })
 
-
-# --------------------------------
-# SEND MOVIE TO USER
-# --------------------------------
-
-def deliver_movie_to_user(user_id, movie):
-    file_id = movie.get("file_id")
-    movie_name = movie.get("movie_name", "Movie")
-    file_type = movie.get("file_type")
-
-    if not file_id:
-        print("DELIVERY FAILED: FILE ID IS EMPTY")
-
-        send_admin(
-            "❌ Database ನಲ್ಲಿ Movie File ID ಖಾಲಿಯಾಗಿದೆ.\n"
-            f"Movie: {movie_name}"
-        )
-        return False
-
-    # First try the original file type
-    if file_type == "video":
-        method = "sendVideo"
-        field = "video"
-    else:
-        method = "sendDocument"
-        field = "document"
-
-    result = telegram(method, {
-        "chat_id": user_id,
-        field: file_id,
-        "caption": movie_name
-    })
-
-    # If sendVideo fails, retry the same file as a document
-    if not result.get("ok") and method == "sendVideo":
-        print(
-            "SEND VIDEO FAILED. RETRYING AS DOCUMENT:",
-            result
-        )
-
-        result = telegram("sendDocument", {
-            "chat_id": user_id,
-            "document": file_id,
-            "caption": movie_name
-        })
-
-    if result.get("ok"):
-        print(
-            "MOVIE SENT SUCCESSFULLY:",
-            movie_name,
-            "TO USER:",
-            user_id
-        )
-        return True
-
-    print("MOVIE DELIVERY FAILED:", result)
-
-    send_admin(
-        "❌ Movie ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
-        f"User ID: {user_id}\n"
-        f"Movie: {movie_name}\n"
-        f"Telegram Error: {result}"
-    )
-
-    return False
+    # Delete join instruction after five minutes.
+    schedule_delete_result(join_message, chat_id)
 
 
 # --------------------------------
@@ -822,11 +980,11 @@ def handle_join_request(join_request):
         movie.get("movie_name"),
         "FILE TYPE:",
         movie.get("file_type"),
-        "FILE ID EXISTS:",
-        bool(movie.get("file_id"))
+        "SOURCE MESSAGE ID:",
+        movie.get("source_message_id")
     )
 
-    # Approve join request
+    # Approve join request.
     approval = telegram("approveChatJoinRequest", {
         "chat_id": MOVIE_CHANNEL_ID,
         "user_id": user_id
@@ -844,7 +1002,7 @@ def handle_join_request(join_request):
 
     print("JOIN REQUEST APPROVED:", user_id)
 
-    # Send the movie file to the user's private bot chat
+    # Send the original movie message to user's private bot chat.
     delivered = deliver_movie_to_user(user_id, movie)
 
     if delivered:
@@ -924,7 +1082,20 @@ def webhook():
         )
 
         if text.startswith("/start"):
-            handle_start(message)
+            try:
+                handle_start(message)
+            except Exception as error:
+                print("START HANDLER ERROR:", repr(error))
+
+                telegram("sendMessage", {
+                    "chat_id": message.get("chat", {}).get("id"),
+                    "text": "❌ Error ಆಯಿತು. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+                })
+
+                send_admin(
+                    "❌ Start Handler Error:\n" + str(error)
+                )
+
             return jsonify({"ok": True})
 
         if user_id == ADMIN_ID and chat_type == "private":
@@ -941,10 +1112,18 @@ def webhook():
 
         print("CHANNEL POST RECEIVED:", source_id)
 
-        # INDEX PRIVATE MOVIE CHANNEL FILES
-        if str(source_id) == str(MOVIE_CHANNEL_ID):
-            print("MOVIE CHANNEL FILE RECEIVED")
-            index_movie_file(channel_post)
+        # INDEX PRIVATE SOURCE MOVIE CHANNEL FILES
+        if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
+            print("SOURCE MOVIE CHANNEL FILE RECEIVED")
+
+            try:
+                index_movie_file(channel_post)
+            except Exception as error:
+                print("MOVIE INDEX ERROR:", repr(error))
+                send_admin(
+                    "❌ Movie Index Error:\n" + str(error)
+                )
+
             return jsonify({"ok": True})
 
         # PRESERVE OLD FORWARD SYSTEM
