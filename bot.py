@@ -25,9 +25,7 @@ MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
 POSTER_CHANNEL_ID = int(os.environ["POSTER_CHANNEL_ID"])
 ADMIN_ID = int(os.environ["ADMIN_ID"])
 
-DEFAULT_SUPABASE_URL = (
-    "https://quxujoevwmnifmzxulbt.supabase.co"
-)
+DEFAULT_SUPABASE_URL = "https://quxujoevwmnifmzxulbt.supabase.co"
 
 raw_supabase_url = os.environ.get(
     "SUPABASE_URL", ""
@@ -50,7 +48,6 @@ BOT_USERNAME = os.environ.get(
     "BOT_USERNAME", "im_love_bot_bot"
 ).replace("@", "").strip()
 
-# ನಿಮ್ಮ Private Channel Invite Link
 CHANNEL_INVITE_LINK = "https://t.me/+7XhCxfEzKcs4NmY9"
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
@@ -229,7 +226,7 @@ def get_movies():
         )
 
         if response.status_code != 200:
-            print("Supabase GET error:", response.text)
+            print("Supabase GET error:", response.status_code, response.text)
             return None
 
         return response.json()
@@ -291,7 +288,7 @@ def save_movie(movie_name, file_id, file_type):
                     timeout=30
                 )
 
-                print("Movie updated:", response.text)
+                print("Movie updated:", response.status_code, response.text)
                 return response.status_code in (200, 204)
 
             except Exception as error:
@@ -310,7 +307,7 @@ def save_movie(movie_name, file_id, file_type):
             timeout=30
         )
 
-        print("Movie inserted:", response.text)
+        print("Movie inserted:", response.status_code, response.text)
         return response.status_code in (200, 201)
 
     except Exception as error:
@@ -353,17 +350,26 @@ def save_pending_download(user_id, movie_id):
                 **HEADERS,
                 "Prefer": "resolution=merge-duplicates,return=minimal"
             },
-            params={"on_conflict": "user_id"},
+            params={
+                "on_conflict": "user_id"
+            },
             json={
-                "user_id": user_id,
-                "movie_id": movie_id,
-                "created_at": "now()"
+                "user_id": int(user_id),
+                "movie_id": int(movie_id)
             },
             timeout=30
         )
 
-        print("Pending save:", response.text)
-        return response.status_code in (200, 201, 204)
+        print(
+            "Pending save status:",
+            response.status_code,
+            response.text
+        )
+
+        if response.status_code in (200, 201, 204):
+            return True
+
+        return False
 
     except Exception as error:
         print("Pending save error:", error)
@@ -400,11 +406,13 @@ def delete_pending_download(user_id):
         response = requests.delete(
             f"{SUPABASE_URL}/rest/v1/pending_downloads",
             headers=HEADERS,
-            params={"user_id": f"eq.{user_id}"},
+            params={
+                "user_id": f"eq.{user_id}"
+            },
             timeout=30
         )
 
-        print("Pending delete:", response.text)
+        print("Pending delete:", response.status_code, response.text)
         return response.status_code in (200, 204)
 
     except Exception as error:
@@ -567,6 +575,7 @@ def handle_start(message):
         })
         return
 
+    # Save selected movie against this Telegram user
     saved = save_pending_download(chat_id, movie_id)
 
     if not saved:
@@ -576,7 +585,7 @@ def handle_start(message):
         })
         return
 
-    # Invisible message: only button is visible
+    # Only the Join Request button is visible
     telegram("sendMessage", {
         "chat_id": chat_id,
         "text": "\u2063",
@@ -634,7 +643,7 @@ def handle_join_request(join_request):
         print("Approval failed:", approval)
         return
 
-    # Send the same selected movie file for all four buttons
+    # All four buttons send the same selected movie file
     if movie.get("file_type") == "video":
         method = "sendVideo"
         file_field = "video"
@@ -649,7 +658,12 @@ def handle_join_request(join_request):
     })
 
     if result.get("ok"):
-        print("MOVIE SENT:", movie["movie_name"], "TO:", user_id)
+        print(
+            "MOVIE SENT:",
+            movie["movie_name"],
+            "TO:",
+            user_id
+        )
         delete_pending_download(user_id)
 
     else:
