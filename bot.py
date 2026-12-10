@@ -65,6 +65,7 @@ print("Join Request Channel ID:", MOVIE_CHANNEL_ID)
 print("Poster Channel ID:", POSTER_CHANNEL_ID)
 print("Supabase URL:", SUPABASE_URL)
 
+
 # --------------------------------
 # TELEGRAM API
 # --------------------------------
@@ -319,7 +320,7 @@ def remove_movie_details(name):
     )
 
     name = re.sub(
-        r"[\[\(]\s*(?:19|20)\d{2}\s*[\]\)]",
+        r"[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]",
         " ",
         name
     )
@@ -648,7 +649,7 @@ def get_movies():
                     "Range": f"{offset}-{offset + page_size - 1}"
                 },
                 params={
-                    "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
+                    "select": "id,movie_name,file_id,file_type,source_message_id",
                     "order": "id.asc"
                 },
                 timeout=30
@@ -689,7 +690,7 @@ def get_movie_by_id(movie_id):
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
+                "select": "id,movie_name,file_id,file_type,source_message_id",
                 "id": f"eq.{movie_id}",
                 "limit": "1"
             },
@@ -712,7 +713,7 @@ def get_movie_by_id(movie_id):
 # SAVE EVERY SOURCE POST SEPARATELY
 # --------------------------------
 
-def save_movie(movie_name, file_id, file_type, source_message_id, file_size=0):
+def save_movie(movie_name, file_id, file_type, source_message_id):
     movie_name = clean_name(movie_name)
 
     if not movie_name:
@@ -738,8 +739,7 @@ def save_movie(movie_name, file_id, file_type, source_message_id, file_size=0):
         "movie_name": movie_name,
         "file_id": file_id,
         "file_type": file_type,
-        "source_message_id": source_message_id,
-        "file_size": int(file_size or 0)
+        "source_message_id": source_message_id
     }
 
     if existing:
@@ -978,20 +978,48 @@ FILE_SIZE_CACHE = {}
 
 def get_file_size_bytes(movie):
     if isinstance(movie, dict):
-        file_size = movie.get("file_size") or 0
+        file_id = movie.get("file_id")
         file_name = movie.get("movie_name", "")
     else:
-        file_size = 0
+        file_id = None
         file_name = str(movie or "")
 
-    try:
-        file_size = int(file_size)
-    except (TypeError, ValueError):
-        file_size = 0
+    if file_id and file_id in FILE_SIZE_CACHE:
+        return FILE_SIZE_CACHE[file_id]
 
-    if file_size > 0:
-        return file_size
+    # Get actual file size from Telegram.
+    if file_id:
+        try:
+            response = requests.get(
+                f"{API}/getFile",
+                params={"file_id": file_id},
+                timeout=30
+            )
 
+            data = response.json()
+
+            if data.get("ok"):
+                file_size = data.get("result", {}).get("file_size")
+
+                if file_size is not None:
+                    file_size = int(file_size)
+                    FILE_SIZE_CACHE[file_id] = file_size
+
+                    print(
+                        "REAL FILE SIZE:",
+                        file_name,
+                        file_size,
+                        "bytes"
+                    )
+
+                    return file_size
+
+            print("TELEGRAM FILE SIZE ERROR:", data)
+
+        except Exception as error:
+            print("FILE SIZE LOOKUP ERROR:", error)
+
+    # Fallback: read size from filename if available.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
         file_name,
@@ -1057,7 +1085,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
-    # Get each file size from Database.
+    # Get each file size from Telegram.
     movie_sizes = {}
 
     for movie in movies:
@@ -1300,26 +1328,22 @@ def index_movie_file(message):
     file_id = None
     file_type = None
     file_name = ""
-    file_size = 0
     caption = message.get("caption", "").strip()
 
     if document:
         file_id = document.get("file_id")
         file_name = document.get("file_name", "")
         file_type = "document"
-        file_size = document.get("file_size") or 0
 
     elif video:
         file_id = video.get("file_id")
         file_name = video.get("file_name", "")
         file_type = "video"
-        file_size = video.get("file_size") or 0
 
     elif photos:
         file_id = photos[-1].get("file_id")
         file_type = "photo"
         file_name = extract_poster_title(caption)
-        file_size = photos[-1].get("file_size") or 0
 
     else:
         print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
@@ -1334,14 +1358,12 @@ def index_movie_file(message):
     source_message_id = message.get("message_id")
 
     print("CLEAN MOVIE TITLE:", movie_name)
-    print("SOURCE FILE SIZE:", file_size, "bytes")
 
     success = save_movie(
         movie_name,
         file_id,
         file_type,
-        source_message_id,
-        file_size
+        source_message_id
     )
 
     print(
@@ -1349,8 +1371,6 @@ def index_movie_file(message):
         movie_name,
         file_type,
         source_message_id,
-        "FILE SIZE:",
-        file_size,
         success
     )
 
@@ -1361,11 +1381,11 @@ def index_movie_file(message):
 
 def send_delivery_notice(user_id):
     notice = (
-        "⚡📥 **Please forward the file as soon as possible!**\n\n"
+        "⚡📥 <b>Please forward the file as soon as possible!</b>\n\n"
         "⏳ The file will be automatically deleted after 5 minutes.\n\n"
         "🔄 If you need the file again, click the button in the channel.\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        "⚡📥 **ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!**\n\n"
+        "⚡📥 <b>ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!</b>\n\n"
         "⏳ 5 ನಿಮಿಷಗಳ ನಂತರ ಫೈಲ್ ಆಟೋಮ್ಯಾಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
         "🔄 ಮತ್ತೆ ಫೈಲ್ ಬೇಕಾದರೆ ಚಾನೆಲ್‌ನಲ್ಲಿ ಕ್ಲಿಕ್ ಮಾಡಿ.\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
