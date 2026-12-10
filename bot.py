@@ -5,6 +5,7 @@ import hashlib
 import threading
 import requests
 import unicodedata
+from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
@@ -70,6 +71,46 @@ print("Supabase URL:", SUPABASE_URL)
 
 
 # --------------------------------
+# TELEGRAM API
+# --------------------------------
+
+def telegram(method, payload):
+    try:
+        response = requests.post(
+            f"{API}/{method}",
+            json=payload,
+            timeout=60
+        )
+
+        try:
+            result = response.json()
+        except Exception:
+            result = {"ok": False, "description": response.text}
+
+        print(
+            "TELEGRAM API:",
+            method,
+            "STATUS:",
+            response.status_code,
+            "RESULT:",
+            result
+        )
+
+        return result
+
+    except Exception as error:
+        print("TELEGRAM REQUEST ERROR:", method, str(error))
+        return {"ok": False, "description": str(error)}
+
+
+def send_admin(text):
+    return telegram("sendMessage", {
+        "chat_id": ADMIN_ID,
+        "text": text
+    })
+
+
+# --------------------------------
 # AUTO DELETE
 # --------------------------------
 
@@ -105,6 +146,68 @@ def schedule_delete_result(result, chat_id):
         message_id = result.get("result", {}).get("message_id")
         if message_id:
             schedule_delete(chat_id, message_id)
+
+
+# --------------------------------
+# EXPIRED JOIN MESSAGE CLEANUP
+# --------------------------------
+
+def cleanup_expired_join_messages():
+    """
+    5 ನಿಮಿಷ ಮೀರಿದ Join Request ಮೆಸೇಜ್‌ಗಳನ್ನು
+    Database‌ನ created_at ಆಧಾರದಲ್ಲಿ ಪರಿಶೀಲಿಸಿ Delete ಮಾಡುವುದು.
+    """
+
+    try:
+        cutoff = (
+            datetime.now(timezone.utc)
+            - timedelta(seconds=AUTO_DELETE_SECONDS)
+        ).isoformat()
+
+        response = requests.get(
+            f"{SUPABASE_URL}/rest/v1/pending_downloads",
+            headers=HEADERS,
+            params={
+                "select": "user_id,join_chat_id,join_message_id,created_at",
+                "created_at": f"lt.{cutoff}",
+                "join_message_id": "not.is.null"
+            },
+            timeout=30
+        )
+
+        if response.status_code != 200:
+            print(
+                "EXPIRED JOIN MESSAGE LOOKUP ERROR:",
+                response.status_code,
+                response.text
+            )
+            return
+
+        rows = response.json()
+
+        for row in rows:
+            chat_id = row.get("join_chat_id")
+            message_id = row.get("join_message_id")
+            user_id = row.get("user_id")
+
+            if chat_id and message_id:
+                print(
+                    "EXPIRED JOIN MESSAGE FOUND:",
+                    user_id,
+                    message_id
+                )
+                delete_telegram_message(chat_id, message_id)
+
+                # Expired pending row ತೆಗೆದುಹಾಕುವುದು.
+                requests.delete(
+                    f"{SUPABASE_URL}/rest/v1/pending_downloads",
+                    headers=HEADERS,
+                    params={"user_id": f"eq.{user_id}"},
+                    timeout=30
+                )
+
+    except Exception as error:
+        print("EXPIRED JOIN CLEANUP ERROR:", repr(error))
 
 
 # --------------------------------
@@ -258,46 +361,6 @@ def extract_poster_title(caption):
     print("POSTER TITLE FALLBACK:", title)
 
     return title
-
-
-# --------------------------------
-# TELEGRAM API
-# --------------------------------
-
-def telegram(method, payload):
-    try:
-        response = requests.post(
-            f"{API}/{method}",
-            json=payload,
-            timeout=60
-        )
-
-        try:
-            result = response.json()
-        except Exception:
-            result = {"ok": False, "description": response.text}
-
-        print(
-            "TELEGRAM API:",
-            method,
-            "STATUS:",
-            response.status_code,
-            "RESULT:",
-            result
-        )
-
-        return result
-
-    except Exception as error:
-        print("TELEGRAM REQUEST ERROR:", method, str(error))
-        return {"ok": False, "description": str(error)}
-
-
-def send_admin(text):
-    return telegram("sendMessage", {
-        "chat_id": ADMIN_ID,
-        "text": text
-    })
 
 
 # --------------------------------
@@ -470,11 +533,6 @@ def check_user_membership(user_id):
 # --------------------------------
 
 def get_movies():
-    """
-    Read all movie records from Supabase in pages.
-    This avoids the default 1000-row response limit.
-    """
-
     all_movies = []
     offset = 0
     page_size = 1000
@@ -556,10 +614,18 @@ def get_movie_by_id(movie_id):
         return None
 
 
+# --------------------------------
+# SAVE EVERY SOURCE FILE SEPARATELY
+# --------------------------------
+
 def save_movie(movie_name, file_id, file_type, source_message_id):
     movie_name = clean_name(movie_name)
 
     if not movie_name:
+        return False
+
+    if not source_message_id:
+        print("SAVE MOVIE FAILED: SOURCE MESSAGE ID MISSING")
         return False
 
     movies = get_movies()
@@ -568,29 +634,40 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
         print("DATABASE LOOKUP FAILED.")
         return False
 
+    # Telegram ಅದೇ Channel Post ಅನ್ನು ಮತ್ತೆ ಕಳುಹಿಸಿದರೆ
+    # ಅದೇ source_message_id ಇರುವ record ಮಾತ್ರ update ಆಗುತ್ತದೆ.
+    # ಒಂದೇ ಹೆಸರಿನ ಬೇರೆ ಫೈಲ್‌ಗಳನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ಉಳಿಸಲಾಗುತ್ತದೆ.
+
+    existing = None
+
     for movie in movies:
-        if normalize(movie.get("movie_name")) == normalize(movie_name):
-            try:
-                response = requests.patch(
-                    f"{SUPABASE_URL}/rest/v1/movie_files",
-                    headers=HEADERS,
-                    params={"id": f"eq.{movie['id']}"},
-                    json={
-                        "movie_name": movie_name,
-                        "file_id": file_id,
-                        "file_type": file_type,
-                        "source_message_id": source_message_id
-                    },
-                    timeout=30
-                )
+        if str(movie.get("source_message_id")) == str(source_message_id):
+            existing = movie
+            break
 
-                print("MOVIE UPDATED:", response.status_code, response.text)
-                return response.status_code in (200, 204)
+    if existing:
+        try:
+            response = requests.patch(
+                f"{SUPABASE_URL}/rest/v1/movie_files",
+                headers=HEADERS,
+                params={"id": f"eq.{existing['id']}"},
+                json={
+                    "movie_name": movie_name,
+                    "file_id": file_id,
+                    "file_type": file_type,
+                    "source_message_id": source_message_id
+                },
+                timeout=30
+            )
 
-            except Exception as error:
-                print("MOVIE UPDATE ERROR:", error)
-                return False
+            print("MOVIE SOURCE UPDATED:", response.status_code, response.text)
+            return response.status_code in (200, 204)
 
+        except Exception as error:
+            print("MOVIE UPDATE ERROR:", error)
+            return False
+
+    # ಹೊಸ Source Message ಎಂದರೆ ಹೊಸ Database Record.
     try:
         response = requests.post(
             f"{SUPABASE_URL}/rest/v1/movie_files",
@@ -613,34 +690,19 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
 
 
 # --------------------------------
-# MOVIE SEARCH - FIXED
+# MOVIE SEARCH - ALL MATCHES
 # --------------------------------
 
-def find_movie(typed_name):
+def find_movies(typed_name):
     movies = get_movies()
 
     if movies is None:
-        return None
+        return []
 
     matches = [
         movie for movie in movies
         if names_match(typed_name, movie.get("movie_name", ""))
     ]
-
-    if not matches:
-        print("NO MOVIE MATCH:", typed_name)
-        return None
-
-    if len(matches) == 1:
-        print(
-            "MOVIE MATCH FOUND:",
-            typed_name,
-            matches[0].get("movie_name")
-        )
-        return matches[0]
-
-    # ಒಂದೇ Movieಗೆ ಹಲವು Quality ಫೈಲ್‌ಗಳಿದ್ದರೆ
-    # ಇತ್ತೀಚಿನ Source Message ID ಇರುವ ಫೈಲ್ ಆಯ್ಕೆ ಮಾಡುವುದು.
 
     matches.sort(
         key=lambda movie: (
@@ -650,24 +712,15 @@ def find_movie(typed_name):
         reverse=True
     )
 
-    selected = matches[0]
-
     print(
-        "MULTIPLE MATCHES FOUND:",
+        "ALL MOVIE MATCHES:",
         typed_name,
+        "COUNT:",
+        len(matches),
         [m.get("movie_name") for m in matches]
     )
 
-    print(
-        "SELECTED MOVIE:",
-        selected.get("movie_name"),
-        "ID:",
-        selected.get("id"),
-        "SOURCE MESSAGE:",
-        selected.get("source_message_id")
-    )
-
-    return selected
+    return matches
 
 
 # --------------------------------
@@ -820,32 +873,35 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FOUR DOWNLOAD BUTTONS
+# DOWNLOAD BUTTONS - ONE BUTTON PER FILE
 # --------------------------------
 
-def get_buttons(movie_id):
-    deep_link = f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
+def get_buttons(movies):
+    keyboard = []
 
-    return {
-        "inline_keyboard": [
-            [{
-                "text": "⚡ 🔻 400MB | 𝐇𝐃 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃",
-                "url": deep_link
-            }],
-            [{
-                "text": "⚡ 🔻 700MB | 𝐅𝐔𝐋𝐋 𝐇𝐃",
-                "url": deep_link
-            }],
-            [{
-                "text": "🔥 🔻 1.2GB | 𝟕𝟐𝟎𝐏 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃",
-                "url": deep_link
-            }],
-            [{
-                "text": "💎 🔻 2.5GB | 𝟏𝟎𝟖𝟎𝐏 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃",
-                "url": deep_link
-            }]
-        ]
-    }
+    for movie in movies:
+        movie_id = movie.get("id")
+        movie_name = str(movie.get("movie_name") or "Movie")
+
+        if not movie_id:
+            continue
+
+        deep_link = (
+            f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
+        )
+
+        button_text = "🎬 " + movie_name
+
+        # Telegram Button Text 64 characters ಮಿತಿ.
+        if len(button_text) > 64:
+            button_text = button_text[:61] + "..."
+
+        keyboard.append([{
+            "text": button_text,
+            "url": deep_link
+        }])
+
+    return {"inline_keyboard": keyboard}
 
 
 # --------------------------------
@@ -874,9 +930,9 @@ def publish_poster(message):
     print("POSTER SEARCH TITLE:", poster_movie_name)
     print("POSTER SEARCH NORMALIZED:", normalize(poster_movie_name))
 
-    movie = find_movie(poster_movie_name)
+    movies = find_movies(poster_movie_name)
 
-    if not movie:
+    if not movies:
         send_admin(
             "❌ ಈ Movie ಫೈಲ್ Database ನಲ್ಲಿ ಸಿಗಲಿಲ್ಲ.\n\n"
             f"ಹುಡುಕಿದ Movie ಹೆಸರು: {poster_movie_name}\n"
@@ -895,14 +951,18 @@ def publish_poster(message):
         "chat_id": POSTER_CHANNEL_ID,
         "photo": photos[-1]["file_id"],
         "caption": poster_caption,
-        "reply_markup": get_buttons(movie["id"])
+        "reply_markup": get_buttons(movies)
     })
 
     if result.get("ok"):
         send_admin(
             "✅ ಪೋಸ್ಟರ್ ಚಾನೆಲ್‌ಗೆ ಹೋಗಿದೆ!\n"
             f"Poster Title: {poster_movie_name}\n"
-            f"Database Movie: {movie.get('movie_name')}"
+            f"ಒಟ್ಟು ಫೈಲ್‌ಗಳು: {len(movies)}\n\n"
+            + "\n".join(
+                f"🎬 {movie.get('movie_name')}"
+                for movie in movies
+            )
         )
     else:
         send_admin("❌ ಪೋಸ್ಟರ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ:\n" + str(result))
@@ -1105,7 +1165,8 @@ def handle_start(message):
             "Your movie file will arrive immediately after your request.\n\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
             "👇 ಕೆಳಗಿನ ಬಟನ್ ಕ್ಲಿಕ್ ಮಾಡಿ Join Request ಕಳುಹಿಸಿ.\n"
-            "Request ಬಂದ ತಕ್ಷಣ ನಿಮ್ಮ Movie ಫೈಲ್ ಬರುತ್ತದೆ."
+            "Request ಬಂದ ತಕ್ಷಣ ನಿಮ್ಮ Movie ಫೈಲ್ ಬರುತ್ತದೆ.\n\n"
+            "⏳ ಈ Request ಮೆಸೇಜ್ 5 ನಿಮಿಷಗಳ ನಂತರ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ."
         ),
         "reply_markup": {
             "inline_keyboard": [[
@@ -1133,6 +1194,8 @@ def handle_start(message):
 
     if join_message_id:
         update_pending_join_message(user_id, chat_id, join_message_id)
+
+        # 5 ನಿಮಿಷದ ನಂತರ Request ಮೆಸೇಜ್ Delete.
         schedule_delete(chat_id, join_message_id)
 
 
@@ -1234,6 +1297,12 @@ def home():
 @app.route("/webhook", methods=["POST"])
 def webhook():
     print("WEBHOOK REQUEST ARRIVED")
+
+    # Webhook ಬಂದಾಗಲೆಲ್ಲಾ 5 ನಿಮಿಷ ಮೀರಿದ Join ಮೆಸೇಜ್ ಪರಿಶೀಲನೆ.
+    try:
+        cleanup_expired_join_messages()
+    except Exception as error:
+        print("JOIN MESSAGE CLEANUP ERROR:", repr(error))
 
     secret = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token"
