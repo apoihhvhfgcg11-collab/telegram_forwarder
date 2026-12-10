@@ -649,7 +649,7 @@ def get_movies():
                     "Range": f"{offset}-{offset + page_size - 1}"
                 },
                 params={
-                    "select": "id,movie_name,file_id,file_type,source_message_id",
+                    "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
                     "order": "id.asc"
                 },
                 timeout=30
@@ -690,7 +690,7 @@ def get_movie_by_id(movie_id):
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type,source_message_id",
+                "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
                 "id": f"eq.{movie_id}",
                 "limit": "1"
             },
@@ -713,7 +713,7 @@ def get_movie_by_id(movie_id):
 # SAVE EVERY SOURCE POST SEPARATELY
 # --------------------------------
 
-def save_movie(movie_name, file_id, file_type, source_message_id):
+def save_movie(movie_name, file_id, file_type, source_message_id, file_size=0):
     movie_name = clean_name(movie_name)
 
     if not movie_name:
@@ -739,7 +739,8 @@ def save_movie(movie_name, file_id, file_type, source_message_id):
         "movie_name": movie_name,
         "file_id": file_id,
         "file_type": file_type,
-        "source_message_id": source_message_id
+        "source_message_id": source_message_id,
+        "file_size": int(file_size or 0)
     }
 
     if existing:
@@ -970,106 +971,82 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE - POSTER CAPTION FIRST
+# FILE SIZE - SUPABASE FIRST
+# NO TELEGRAM getFile API
 # --------------------------------
 
-FILE_SIZE_CACHE = {}
+def parse_file_size(value):
+    match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
+        str(value or ""),
+        re.IGNORECASE
+    )
+
+    if not match:
+        return None
+
+    size = float(match.group(1))
+    unit = match.group(2).upper()
+
+    multipliers = {
+        "KB": 1024,
+        "MB": 1024 ** 2,
+        "GB": 1024 ** 3,
+        "TB": 1024 ** 4
+    }
+
+    return int(size * multipliers[unit])
 
 
 def get_file_size_bytes(movie, poster_caption=""):
     if isinstance(movie, dict):
-        file_id = movie.get("file_id")
         file_name = movie.get("movie_name", "")
+
+        # First: use exact file size saved in Supabase.
+        saved_size = movie.get("file_size")
+
+        try:
+            saved_size = int(saved_size or 0)
+        except (TypeError, ValueError):
+            saved_size = 0
+
+        if saved_size > 0:
+            print(
+                "SUPABASE FILE SIZE:",
+                file_name,
+                saved_size,
+                "bytes"
+            )
+            return saved_size
+
     else:
-        file_id = None
         file_name = str(movie or "")
 
-    # First: read size directly from poster caption.
-    # This avoids Telegram getFile error for large files.
-    caption_match = re.search(
-        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
-        str(poster_caption or ""),
-        re.IGNORECASE
-    )
+    # Second: fallback to size written in poster caption.
+    caption_size = parse_file_size(poster_caption)
 
-    if caption_match:
-        size = float(caption_match.group(1))
-        unit = caption_match.group(2).upper()
-
-        multipliers = {
-            "KB": 1024,
-            "MB": 1024 ** 2,
-            "GB": 1024 ** 3,
-            "TB": 1024 ** 4
-        }
-
-        file_size = int(size * multipliers[unit])
-
+    if caption_size:
         print(
             "POSTER CAPTION FILE SIZE:",
             file_name,
-            caption_match.group(0),
-            file_size,
+            caption_size,
             "bytes"
         )
+        return caption_size
 
-        return file_size
+    # Third: fallback to size written in filename.
+    filename_size = parse_file_size(file_name)
 
-    if file_id and file_id in FILE_SIZE_CACHE:
-        return FILE_SIZE_CACHE[file_id]
+    if filename_size:
+        print(
+            "FILENAME FILE SIZE:",
+            file_name,
+            filename_size,
+            "bytes"
+        )
+        return filename_size
 
-    # If caption does not contain a size, try Telegram.
-    if file_id:
-        try:
-            response = requests.get(
-                f"{API}/getFile",
-                params={"file_id": file_id},
-                timeout=30
-            )
-
-            data = response.json()
-
-            if data.get("ok"):
-                file_size = data.get("result", {}).get("file_size")
-
-                if file_size is not None:
-                    file_size = int(file_size)
-                    FILE_SIZE_CACHE[file_id] = file_size
-
-                    print(
-                        "REAL FILE SIZE:",
-                        file_name,
-                        file_size,
-                        "bytes"
-                    )
-
-                    return file_size
-
-            print("TELEGRAM FILE SIZE ERROR:", data)
-
-        except Exception as error:
-            print("FILE SIZE LOOKUP ERROR:", error)
-
-    # Final fallback: read size from filename.
-    match = re.search(
-        r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
-        file_name,
-        re.IGNORECASE
-    )
-
-    if match:
-        size = float(match.group(1))
-        unit = match.group(2).upper()
-
-        multipliers = {
-            "KB": 1024,
-            "MB": 1024 ** 2,
-            "GB": 1024 ** 3,
-            "TB": 1024 ** 4
-        }
-
-        return int(size * multipliers[unit])
-
+    print("FILE SIZE NOT AVAILABLE:", file_name)
     return None
 
 
@@ -1116,7 +1093,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
     language, year = extract_poster_metadata(poster_caption)
 
-    # Read file sizes from poster caption first.
     movie_sizes = {}
 
     for movie in movies:
@@ -1126,7 +1102,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             poster_caption
         )
 
-    # Sort by file size.
     sorted_movies = sorted(
         movies,
         key=lambda movie: (
@@ -1154,10 +1129,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
 
         if file_size is not None:
             size_mb = file_size / (1024 * 1024)
-
-            # Remove unnecessary decimal zeros.
             formatted_mb = f"{size_mb:.2f}".rstrip("0").rstrip(".")
-
             size_text = f"{formatted_mb} MB"
 
         suffix_parts = []
@@ -1179,14 +1151,13 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             button_text += " | " + suffix
 
         # Telegram button text maximum: 64 characters.
-        # Preserve the MB value at the end.
+        # Preserve MB at the end.
         if len(button_text) > 64:
             available_title_length = 64 - len("🎬 ")
 
             if suffix:
                 available_title_length -= len(" | " + suffix)
 
-            # If metadata is long, shorten language first.
             if available_title_length < 1 and language:
                 fixed_parts = []
 
@@ -1226,7 +1197,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             if suffix:
                 button_text += " | " + suffix
 
-            # Final safety limit.
             if len(button_text) > 64:
                 button_text = button_text[:64]
 
@@ -1366,22 +1336,26 @@ def index_movie_file(message):
     file_id = None
     file_type = None
     file_name = ""
+    file_size = 0
     caption = message.get("caption", "").strip()
 
     if document:
         file_id = document.get("file_id")
         file_name = document.get("file_name", "")
         file_type = "document"
+        file_size = document.get("file_size") or 0
 
     elif video:
         file_id = video.get("file_id")
         file_name = video.get("file_name", "")
         file_type = "video"
+        file_size = video.get("file_size") or 0
 
     elif photos:
         file_id = photos[-1].get("file_id")
         file_type = "photo"
         file_name = extract_poster_title(caption)
+        file_size = photos[-1].get("file_size") or 0
 
     else:
         print("INDEX SKIPPED: NO DOCUMENT, VIDEO OR PHOTO")
@@ -1396,12 +1370,14 @@ def index_movie_file(message):
     source_message_id = message.get("message_id")
 
     print("CLEAN MOVIE TITLE:", movie_name)
+    print("SOURCE FILE SIZE:", file_size, "bytes")
 
     success = save_movie(
         movie_name,
         file_id,
         file_type,
-        source_message_id
+        source_message_id,
+        file_size
     )
 
     print(
@@ -1409,6 +1385,8 @@ def index_movie_file(message):
         movie_name,
         file_type,
         source_message_id,
+        "FILE SIZE:",
+        file_size,
         success
     )
 
