@@ -1489,9 +1489,17 @@ MOVIE_LINK_CAPTION = (
 # --------------------------------
 
 def send_delivery_notice(user_id):
-    message_text = (
-        "⏳ ಈ Movie ಫೈಲ್ ಮತ್ತು ಈ ಮೆಸೇಜ್ "
-        "5 ನಿಮಿಷಗಳ ನಂತರ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ."
+
+    notice = (
+        "⚡📥 <b>Please forward the file as soon as possible!</b>\n\n"
+        "⏳ The file will be automatically deleted after 5 minutes.\n\n"
+        "🔄 If you need the file again, click the button in the channel.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "⚡📥 <b>ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!</b>\n\n"
+        "⏳ 5 ನಿಮಿಷಗಳ ನಂತರ ಫೈಲ್ ಆಟೋಮ್ಯಾಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
+        "🔄 ಮತ್ತೆ ಫೈಲ್ ಬೇಕಾದರೆ ಚಾನೆಲ್‌ನಲ್ಲಿ ಕ್ಲಿಕ್ ಮಾಡಿ.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "❤️ Enjoy Watching! 🎬"
     )
 
     result = telegram("sendMessage", {
