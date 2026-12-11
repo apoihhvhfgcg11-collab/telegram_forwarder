@@ -6,6 +6,7 @@ import threading
 import requests
 import unicodedata
 from datetime import datetime, timezone, timedelta
+from urllib.parse import quote
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
@@ -1149,7 +1150,7 @@ def extract_poster_metadata(caption):
 
 
 # --------------------------------
-# DOWNLOAD BUTTONS
+# DOWNLOAD BUTTONS + SHARE BUTTON
 # Movie Name | Language | Year | File Size
 # --------------------------------
 
@@ -1252,7 +1253,44 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             "url": deep_link
         }])
 
-    print("TOTAL FILE BUTTONS:", len(keyboard))
+    # --------------------------------
+    # SHARE MOVIES BUTTON - LAST BUTTON
+    # --------------------------------
+
+    share_channel_link = "https://t.me/+P7zk8IVIVb9hYjZl"
+
+    share_text = (
+        "👋 Hello! Welcome to Our Movie Channel ❤️\n\n"
+        "🎬 All Types of Movies Are Available Here!\n"
+        "🍿 Kannada | Telugu | Tamil | Hindi | Malayalam | English\n\n"
+        "👇 Join Our Channel and Enjoy Unlimited Movies!\n"
+        "🔗 " + share_channel_link + "\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "👋 ನಮಸ್ಕಾರ! ನಮ್ಮ Movie Channel‌ಗೆ ಸ್ವಾಗತ ❤️\n\n"
+        "🎬 ಇಲ್ಲಿ ಎಲ್ಲಾ ರೀತಿಯ ಸಿನಿಮಾಗಳು ಲಭ್ಯವಿವೆ!\n"
+        "🍿 ಕನ್ನಡ | ತೆಲುಗು | ತಮಿಳು | ಹಿಂದಿ | ಮಲಯಾಳಂ | ಇಂಗ್ಲಿಷ್\n\n"
+        "All Movie Channel 👇\n"
+        + share_channel_link + "\n"
+        + share_channel_link + "\n\n"
+        "Backup 1 Channel\n"
+        "https://t.me/+TwvG2BbAAWBiMDRl\n"
+        "https://t.me/+TwvG2BbAAWBiMDRl"
+    )
+
+    share_url = (
+        "https://t.me/share/url?url="
+        + quote(share_channel_link, safe="")
+        + "&text="
+        + quote(share_text, safe="")
+    )
+
+    keyboard.append([{
+        "text": "📤 SHARE MOVIES",
+        "url": share_url
+    }])
+
+    print("TOTAL FILE BUTTONS:", len(keyboard) - 1)
+    print("SHARE BUTTON ADDED: LAST")
 
     return {"inline_keyboard": keyboard}
 
@@ -1447,7 +1485,7 @@ def get_delivery_caption():
         "<b>Join your channel 👇</b>\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n\n"
-        "<b>Backup Channel Please Join🤗</b>\n"
+        "<b>All the ❤️👇❤️</b>\n"
         "https://t.me/+tL9TDpLtOk5mZjhl\n"
         "https://t.me/+tL9TDpLtOk5mZjhl"
     )
