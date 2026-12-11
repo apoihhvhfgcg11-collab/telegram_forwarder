@@ -229,7 +229,6 @@ def clean_name(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    # Remove @username even when attached to other text.
     name = re.sub(
         r"@[A-Za-z0-9_]{2,}",
         " ",
@@ -302,7 +301,6 @@ def remove_movie_details(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    # Remove @username even when attached to other text.
     name = re.sub(
         r"@[A-Za-z0-9_]{2,}",
         " ",
@@ -416,25 +414,21 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    # Exact normalized title match.
     if a == b:
         return True
 
-    # Match when punctuation/symbols only changed spacing.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
     if compact_a and compact_a == compact_b:
         return True
 
-    # Compare words without depending on word order.
     sorted_a = " ".join(sorted(a.split()))
     sorted_b = " ".join(sorted(b.split()))
 
     if sorted_a == sorted_b:
         return True
 
-    # No fuzzy matching: prevents unrelated movie titles matching.
     return False
 
 
@@ -962,7 +956,7 @@ def delete_pending_download(user_id):
 
 
 # --------------------------------
-# ONE-TIME REQUEST TRACKING
+# DAILY REQUEST TRACKING
 # --------------------------------
 
 def has_user_requested_once(user_id):
@@ -971,7 +965,7 @@ def has_user_requested_once(user_id):
             f"{SUPABASE_URL}/rest/v1/user_request_once",
             headers=HEADERS,
             params={
-                "select": "user_id",
+                "select": "user_id,created_at",
                 "user_id": f"eq.{user_id}",
                 "limit": "1"
             },
@@ -979,7 +973,7 @@ def has_user_requested_once(user_id):
         )
 
         print(
-            "ONE-TIME REQUEST CHECK:",
+            "DAILY REQUEST CHECK:",
             user_id,
             response.status_code,
             response.text
@@ -988,10 +982,32 @@ def has_user_requested_once(user_id):
         if response.status_code != 200:
             return None
 
-        return len(response.json()) > 0
+        rows = response.json()
+
+        if not rows:
+            return False
+
+        created_at = rows[0].get("created_at")
+
+        if not created_at:
+            return None
+
+        created = datetime.fromisoformat(
+            created_at.replace("Z", "+00:00")
+        )
+
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+
+        india_timezone = timezone(timedelta(hours=5, minutes=30))
+
+        created_date = created.astimezone(india_timezone).date()
+        today_date = datetime.now(india_timezone).date()
+
+        return created_date == today_date
 
     except Exception as error:
-        print("ONE-TIME REQUEST CHECK ERROR:", error)
+        print("DAILY REQUEST CHECK ERROR:", error)
         return None
 
 
@@ -1001,15 +1017,18 @@ def save_user_request_once(user_id):
             f"{SUPABASE_URL}/rest/v1/user_request_once",
             headers={
                 **HEADERS,
-                "Prefer": "resolution=ignore-duplicates,return=minimal"
+                "Prefer": "resolution=merge-duplicates,return=minimal"
             },
             params={"on_conflict": "user_id"},
-            json={"user_id": int(user_id)},
+            json={
+                "user_id": int(user_id),
+                "created_at": datetime.now(timezone.utc).isoformat()
+            },
             timeout=30
         )
 
         print(
-            "ONE-TIME REQUEST SAVE:",
+            "DAILY REQUEST SAVE:",
             user_id,
             response.status_code,
             response.text
@@ -1018,7 +1037,7 @@ def save_user_request_once(user_id):
         return response.status_code in (200, 201, 204)
 
     except Exception as error:
-        print("ONE-TIME REQUEST SAVE ERROR:", error)
+        print("DAILY REQUEST SAVE ERROR:", error)
         return False
 
 
@@ -1712,7 +1731,7 @@ def handle_start(message):
         return
 
     if already_requested:
-        print("USER ALREADY REQUESTED. DIRECT DELIVERY:", user_id)
+        print("USER ALREADY REQUESTED TODAY. DIRECT DELIVERY:", user_id)
 
         delivered = deliver_movie_to_user(user_id, movie)
 
@@ -1730,7 +1749,7 @@ def handle_start(message):
         })
         return
 
-    print("SHOWING REQUEST BUTTON:", user_id, movie_id)
+    print("SHOWING DAILY REQUEST BUTTON:", user_id, movie_id)
 
     join_message = telegram("sendMessage", {
         "chat_id": chat_id,
@@ -1824,6 +1843,7 @@ def handle_join_request(join_request):
     join_chat_id = pending.get("join_chat_id")
     join_message_id = pending.get("join_message_id")
 
+    # JOIN REQUEST ಬಂದ ತಕ್ಷಣ REQUEST BUTTON MESSAGE DELETE
     if join_chat_id and join_message_id:
         delete_telegram_message(join_chat_id, join_message_id)
 
@@ -2035,4 +2055,4 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 10000))
-    )
+        )
