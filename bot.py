@@ -584,7 +584,10 @@ def handle_admin_command(message):
     if user_id != ADMIN_ID or not text:
         return False
 
-    if text.split()[0].split("@")[0] == "/users":
+    command = text.split()[0].split("@")[0]
+
+    # /users ಮತ್ತು /stats - ಒಟ್ಟು ಬಳಕೆದಾರರ ಸಂಖ್ಯೆ
+    if command in ("/users", "/stats"):
         users = get_all_users()
 
         if users is None:
@@ -597,7 +600,8 @@ def handle_admin_command(message):
 
         return True
 
-    if text.startswith("/broadcast"):
+    # /broadcast - ಎಲ್ಲ ಬಳಕೆದಾರರಿಗೆ ಮೆಸೇಜ್ ಕಳುಹಿಸಲು
+    if command == "/broadcast":
         parts = text.split(maxsplit=1)
 
         if len(parts) < 2 or not parts[1].strip():
@@ -1896,7 +1900,7 @@ def webhook():
 
         if user_id == ADMIN_ID and chat_type == "private":
             try:
-                if text.startswith("/users") or text.startswith("/broadcast"):
+                if text.startswith("/users") or text.startswith("/stats") or text.startswith("/broadcast"):
                     handle_admin_command(message)
                     return jsonify({"ok": True})
 
