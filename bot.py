@@ -1447,7 +1447,7 @@ def get_delivery_caption():
         "<b>Join your channel 👇</b>\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n\n"
-        "<b>All the ❤️👇❤️</b>\n"
+        "<b>Backup Channel Please Join🤗</b>\n"
         "https://t.me/+tL9TDpLtOk5mZjhl\n"
         "https://t.me/+tL9TDpLtOk5mZjhl"
     )
