@@ -374,22 +374,38 @@ def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
-    # Kannada-English pronunciation differences
+    # Normalize common Kannada-English spelling differences.
+    name = re.sub(r"\bchapter\b", "adhyaya", name)
+
     name = re.sub(r"oo", "u", name)
+    name = re.sub(r"aa", "a", name)
+    name = re.sub(r"ii", "i", name)
+    name = re.sub(r"ee", "e", name)
+    name = re.sub(r"uu", "u", name)
+
+    name = re.sub(r"chh", "ch", name)
+    name = re.sub(r"kh", "k", name)
+    name = re.sub(r"gh", "g", name)
+    name = re.sub(r"jh", "j", name)
     name = re.sub(r"th", "t", name)
     name = re.sub(r"dh", "d", name)
+    name = re.sub(r"ph", "f", name)
+    name = re.sub(r"bh", "b", name)
 
     name = re.sub(r"c(?=[aou])", "k", name)
     name = re.sub(r"c(?=[ei])", "s", name)
-    name = name.replace("ph", "f")
+
     name = name.replace("v", "w")
 
-    # Ignore spaces, punctuation, symbols, underscore and hyphen
-    name = re.sub(r"[^a-z0-9]+", "", name)
+    name = re.sub(r"[^a-z0-9]+", " ", name)
 
-    words = re.sub(r"([aeiou])\1+", r"\1", name)
+    words = []
 
-    return words.strip()
+    for word in name.split():
+        word = re.sub(r"([aeiou])\1+", r"\1", word)
+        words.append(word)
+
+    return " ".join(words).strip()
 
 
 def movie_names_match(name1, name2):
@@ -399,9 +415,18 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    # Full normalized title must match.
-    # Partial title matching is intentionally disabled.
-    return a == b
+    # Full normalized title match only.
+    if a == b:
+        return True
+
+    # Ignore spaces and separators for exact title comparison.
+    compact_a = re.sub(r"[^a-z0-9]", "", a)
+    compact_b = re.sub(r"[^a-z0-9]", "", b)
+
+    if compact_a and compact_a == compact_b:
+        return True
+
+    return False
 
 
 def names_match(typed_name, file_name):
@@ -1398,7 +1423,7 @@ def index_movie_file(message):
 
 
 # --------------------------------
-# SEND FILE + CAPTION
+# SEND FILE + NOTICE
 # --------------------------------
 
 def get_delivery_caption():
@@ -1414,6 +1439,34 @@ def get_delivery_caption():
         "https://t.me/+tL9TDpLtOk5mZjhl\n"
         "https://t.me/+tL9TDpLtOk5mZjhl"
     )
+
+
+def send_delivery_notice(user_id):
+    notice = (
+        "⚡📥 <b>Please forward the file as soon as possible!</b>\n\n"
+        "⏳ The file will be automatically deleted after 5 minutes.\n\n"
+        "🔄 If you need the file again, click the button in the channel.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "⚡📥 <b>ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!</b>\n\n"
+        "⏳ 5 ನಿಮಿಷಗಳ ನಂತರ ಫೈಲ್ ಆಟೋಮ್ಯಾಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
+        "🔄 ಮತ್ತೆ ಫೈಲ್ ಬೇಕಾದರೆ ಚಾನೆಲ್‌ನಲ್ಲಿ ಕ್ಲಿಕ್ ಮಾಡಿ.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "❤️ Enjoy Watching! 🎬"
+    )
+
+    # Show typing action immediately before sending the notice.
+    telegram("sendChatAction", {
+        "chat_id": user_id,
+        "action": "typing"
+    })
+
+    result = telegram("sendMessage", {
+        "chat_id": user_id,
+        "text": notice,
+        "parse_mode": "HTML"
+    })
+
+    schedule_delete_result(result, user_id)
 
 
 # --------------------------------
@@ -1534,8 +1587,8 @@ def deliver_movie_to_user(user_id, movie):
 
         time.sleep(0.3)
 
-    # Separate delivery notice intentionally disabled.
-    # Caption is included with the copied file itself.
+    if success_count > 0:
+        send_delivery_notice(user_id)
 
     print(
         "MOVIE DELIVERY COMPLETED:",
