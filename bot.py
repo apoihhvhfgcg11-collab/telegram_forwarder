@@ -5,6 +5,7 @@ import hashlib
 import threading
 import requests
 import unicodedata
+import difflib
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify
 
@@ -341,7 +342,8 @@ def remove_movie_details(name):
         r"amzn|nf|sunxt|zee5|hotstar|"
         r"kannada|english|hindi|tamil|telugu|malayalam|"
         r"ಕನ್ನಡ|ಇಂಗ್ಲಿಷ್|ಹಿಂದಿ|ತಮಿಳು|ತೆಲುಗು|ಮಲಯಾಳಂ|"
-        r"kr|filmy|kan"
+        r"kr|filmy|kan|hq|hd|fullhd|"
+        r"original|sample|movie|movies"
         r")\b",
         " ",
         name,
@@ -374,7 +376,6 @@ def movie_title_key(name):
     name = remove_movie_details(name).casefold()
     name = transliterate(name)
 
-    # Normalize common Kannada-English spelling differences.
     name = re.sub(r"\bchapter\b", "adhyaya", name)
 
     name = re.sub(r"oo", "u", name)
@@ -391,9 +392,6 @@ def movie_title_key(name):
     name = re.sub(r"dh", "d", name)
     name = re.sub(r"ph", "f", name)
     name = re.sub(r"bh", "b", name)
-
-    name = re.sub(r"c(?=[aou])", "k", name)
-    name = re.sub(r"c(?=[ei])", "s", name)
 
     name = name.replace("v", "w")
 
@@ -415,16 +413,45 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
-    # Full normalized title match only.
     if a == b:
         return True
 
-    # Ignore spaces and separators for exact title comparison.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
     if compact_a and compact_a == compact_b:
         return True
+
+    # Compare words without depending on word order.
+    sorted_a = " ".join(sorted(a.split()))
+    sorted_b = " ".join(sorted(b.split()))
+
+    if sorted_a == sorted_b:
+        return True
+
+    # Allow small spelling differences in full movie titles.
+    # Avoid matching very short names by accident.
+    if len(compact_a) >= 5 and len(compact_b) >= 5:
+        similarity = difflib.SequenceMatcher(
+            None,
+            compact_a,
+            compact_b
+        ).ratio()
+
+        if similarity >= 0.86:
+            return True
+
+        sorted_compact_a = "".join(sorted(compact_a))
+        sorted_compact_b = "".join(sorted(compact_b))
+
+        sorted_similarity = difflib.SequenceMatcher(
+            None,
+            sorted_compact_a,
+            sorted_compact_b
+        ).ratio()
+
+        if sorted_similarity >= 0.90:
+            return True
 
     return False
 
@@ -993,7 +1020,7 @@ def save_user_request_once(user_id):
 
 
 # --------------------------------
-# FILE SIZE - STORED TELEGRAM FILE SIZE
+# FILE SIZE - SUPPORT LARGE FILE SIZES
 # --------------------------------
 
 FILE_SIZE_CACHE = {}
@@ -1004,7 +1031,6 @@ def get_file_size_bytes(movie):
         file_id = movie.get("file_id")
         file_name = movie.get("movie_name", "")
 
-        # First use the size stored in Supabase.
         stored_size = movie.get("file_size")
 
         if stored_size is not None:
@@ -1034,7 +1060,6 @@ def get_file_size_bytes(movie):
     if file_id and file_id in FILE_SIZE_CACHE:
         return FILE_SIZE_CACHE[file_id]
 
-    # Fallback to Telegram getFile.
     if file_id:
         try:
             response = requests.get(
@@ -1066,7 +1091,6 @@ def get_file_size_bytes(movie):
         except Exception as error:
             print("FILE SIZE LOOKUP ERROR:", error)
 
-    # Last fallback: extract size from filename if present.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
         file_name,
@@ -1124,7 +1148,7 @@ def extract_poster_metadata(caption):
 
 # --------------------------------
 # DOWNLOAD BUTTONS
-# Movie Name | Language | Year | MB
+# Movie Name | Language | Year | File Size
 # --------------------------------
 
 def get_buttons(movies, poster_caption="", poster_movie_name=""):
@@ -1160,11 +1184,16 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             display_title = "Movie"
 
         file_size = movie_sizes.get(movie_id)
-        size_text = ""
 
-        if file_size is not None:
+        if file_size is not None and file_size > 0:
             size_mb = file_size / (1024 * 1024)
-            size_text = f"{size_mb:.0f}MB"
+
+            if size_mb >= 1024:
+                size_text = f"{size_mb / 1024:.2f} GB"
+            else:
+                size_text = f"{size_mb:.2f} MB"
+        else:
+            size_text = "Size N/A"
 
         suffix_parts = []
 
@@ -1174,43 +1203,30 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
         if year:
             suffix_parts.append(year)
 
-        if size_text:
-            suffix_parts.append(size_text)
+        suffix_parts.append(size_text)
 
         suffix = " | ".join(suffix_parts)
-        button_text = "🎬 " + display_title
-
-        if suffix:
-            button_text += " | " + suffix
+        button_text = f"🎬 {display_title} | {suffix}"
 
         if len(button_text) > 64:
-            available_title_length = 64 - len("🎬 ")
+            fixed_suffix = f" | {suffix}"
+            available_title_length = (
+                64 - len("🎬 ") - len(fixed_suffix)
+            )
 
-            if suffix:
-                available_title_length -= len(" | " + suffix)
-
-            if available_title_length < 1 and language:
-                fixed_parts = []
+            if available_title_length < 1:
+                suffix_parts = []
 
                 if year:
-                    fixed_parts.append(year)
+                    suffix_parts.append(year)
 
-                if size_text:
-                    fixed_parts.append(size_text)
+                suffix_parts.append(size_text)
 
-                fixed_suffix = " | ".join(fixed_parts)
-
-                max_language_length = max(
-                    1,
-                    64 - len("🎬 ") - len(" | " + fixed_suffix) - 3
-                )
-
-                short_language = language[:max_language_length]
-                suffix_parts = [short_language] + fixed_parts
                 suffix = " | ".join(suffix_parts)
+                fixed_suffix = f" | {suffix}"
 
                 available_title_length = (
-                    64 - len("🎬 ") - len(" | " + suffix)
+                    64 - len("🎬 ") - len(fixed_suffix)
                 )
 
             available_title_length = max(1, available_title_length)
@@ -1223,22 +1239,18 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
                 else:
                     display_title = display_title[:available_title_length]
 
-            button_text = "🎬 " + display_title
-
-            if suffix:
-                button_text += " | " + suffix
-
-            if len(button_text) > 64:
-                button_text = button_text[:64]
+            button_text = f"🎬 {display_title} | {suffix}"
 
         deep_link = (
             f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
         )
 
         keyboard.append([{
-            "text": button_text,
+            "text": button_text[:64],
             "url": deep_link
         }])
+
+    print("TOTAL FILE BUTTONS:", len(keyboard))
 
     return {"inline_keyboard": keyboard}
 
@@ -1452,7 +1464,6 @@ def send_delivery_notice(user_id):
         "❤️ Enjoy Watching! 🎬"
     )
 
-    # Show typing action immediately before sending the notice.
     telegram("sendChatAction", {
         "chat_id": user_id,
         "action": "typing"
@@ -1468,57 +1479,122 @@ def send_delivery_notice(user_id):
 
 
 # --------------------------------
-# SEND ONLY THE SELECTED MOVIE FILE + NOTICE
+# SEND ALL MATCHING MOVIE FILES + PHOTO POSTS
 # --------------------------------
 
 def deliver_movie_to_user(user_id, movie):
-    source_message_id = movie.get("source_message_id")
-    movie_name = movie.get("movie_name", "Movie")
-    file_type = movie.get("file_type", "")
+    selected_name = movie_title_key(movie.get("movie_name", ""))
 
-    if not source_message_id:
-        print("DELIVERY FAILED: SOURCE MESSAGE ID MISSING:", movie)
+    if not selected_name:
+        print("DELIVERY FAILED: MOVIE NAME MISSING")
         return False
 
-    # Copy ONLY the exact source post selected by the user.
-    result = telegram("copyMessage", {
-        "chat_id": user_id,
-        "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
-        "message_id": source_message_id,
-        "caption": get_delivery_caption(),
-        "parse_mode": "HTML"
-    })
+    all_movies = get_movies()
+
+    if all_movies is None:
+        send_admin("❌ Movie Database ಓದಲು ಆಗಲಿಲ್ಲ.")
+        return False
+
+    related_movies = []
+
+    for item in all_movies:
+        if movie_names_match(
+            movie.get("movie_name", ""),
+            item.get("movie_name", "")
+        ):
+            related_movies.append(item)
+
+    if not related_movies:
+        related_movies = [movie]
+
+    unique_movies = []
+    seen_source_ids = set()
+    seen_file_ids = set()
+
+    for item in related_movies:
+        source_id = str(item.get("source_message_id") or "")
+        file_id = str(item.get("file_id") or "")
+
+        if not source_id or source_id in seen_source_ids:
+            continue
+
+        if file_id and file_id in seen_file_ids:
+            continue
+
+        seen_source_ids.add(source_id)
+
+        if file_id:
+            seen_file_ids.add(file_id)
+
+        unique_movies.append(item)
+
+    related_movies = unique_movies
+
+    related_movies.sort(
+        key=lambda item: (
+            int(item.get("source_message_id") or 0),
+            int(item.get("id") or 0)
+        )
+    )
+
+    print(
+        "RELATED MOVIE POSTS:",
+        movie.get("movie_name"),
+        "TOTAL:",
+        len(related_movies),
+        [
+            (
+                item.get("movie_name"),
+                item.get("file_type"),
+                item.get("source_message_id")
+            )
+            for item in related_movies
+        ]
+    )
 
     success_count = 0
     failed_count = 0
 
-    if result.get("ok"):
-        copied_message_id = result.get(
-            "result", {}
-        ).get("message_id")
+    for item in related_movies:
+        source_message_id = item.get("source_message_id")
+        movie_name = item.get("movie_name", "Movie")
+        file_type = item.get("file_type", "")
 
-        if copied_message_id:
-            schedule_delete(user_id, copied_message_id)
+        if not source_message_id:
+            failed_count += 1
+            continue
 
-        success_count = 1
+        result = telegram("copyMessage", {
+            "chat_id": user_id,
+            "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
+            "message_id": source_message_id,
+            "caption": get_delivery_caption(),
+            "parse_mode": "HTML"
+        })
 
-        print(
-            "SELECTED MOVIE POST SENT:",
-            movie_name,
-            file_type,
-            "USER:",
-            user_id
-        )
+        if result.get("ok"):
+            copied_message_id = result.get(
+                "result", {}
+            ).get("message_id")
 
-    else:
-        failed_count = 1
+            if copied_message_id:
+                schedule_delete(user_id, copied_message_id)
 
-        print(
-            "SELECTED MOVIE POST COPY FAILED:",
-            movie_name,
-            file_type,
-            result
-        )
+            success_count += 1
+
+            print(
+                "MOVIE POST SENT:",
+                movie_name,
+                file_type,
+                "USER:",
+                user_id
+            )
+
+        else:
+            failed_count += 1
+            print("MOVIE POST COPY FAILED:", movie_name, file_type, result)
+
+        time.sleep(0.3)
 
     if success_count > 0:
         send_delivery_notice(user_id)
@@ -1531,10 +1607,11 @@ def deliver_movie_to_user(user_id, movie):
 
     if failed_count > 0:
         send_admin(
-            "⚠️ Movie ಫೈಲ್ ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
-            f"Movie: {movie_name}\n"
+            "⚠️ ಕೆಲವು Movie ಫೈಲ್/ಪೋಸ್ಟ್‌ಗಳು ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
+            f"Movie: {movie.get('movie_name')}\n"
             f"User ID: {user_id}\n"
-            f"Error: {result}"
+            f"ಯಶಸ್ವಿ: {success_count}\n"
+            f"ವಿಫಲ: {failed_count}"
         )
 
     return success_count > 0
