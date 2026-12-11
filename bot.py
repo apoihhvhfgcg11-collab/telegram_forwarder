@@ -407,6 +407,10 @@ def movie_title_key(name):
     return " ".join(words).strip()
 
 
+# --------------------------------
+# MOVIE NAME MATCHING
+# --------------------------------
+
 def movie_names_match(name1, name2):
     a = movie_title_key(name1)
     b = movie_title_key(name2)
@@ -416,6 +420,16 @@ def movie_names_match(name1, name2):
 
     if a == b:
         return True
+
+    has_kannada = (
+        re.search(r"[\u0C80-\u0CFF]", str(name1 or "")) or
+        re.search(r"[\u0C80-\u0CFF]", str(name2 or ""))
+    )
+
+    # Kannada transliteration K / English C correction
+    if has_kannada:
+        if a.replace("k", "c") == b.replace("k", "c"):
+            return True
 
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
