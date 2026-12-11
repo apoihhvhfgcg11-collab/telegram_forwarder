@@ -5,7 +5,6 @@ import hashlib
 import threading
 import requests
 import unicodedata
-import difflib
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify
 
@@ -229,8 +228,9 @@ def clean_name(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
+    # Remove @username even when attached to other text.
     name = re.sub(
-        r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
+        r"@[A-Za-z0-9_]{2,}",
         " ",
         name
     )
@@ -301,8 +301,9 @@ def remove_movie_details(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
+    # Remove @username even when attached to other text.
     name = re.sub(
-        r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
+        r"@[A-Za-z0-9_]{2,}",
         " ",
         name
     )
@@ -413,9 +414,11 @@ def movie_names_match(name1, name2):
     if not a or not b:
         return False
 
+    # Exact normalized title match.
     if a == b:
         return True
 
+    # Match when punctuation/symbols only changed spacing.
     compact_a = re.sub(r"[^a-z0-9]", "", a)
     compact_b = re.sub(r"[^a-z0-9]", "", b)
 
@@ -429,30 +432,7 @@ def movie_names_match(name1, name2):
     if sorted_a == sorted_b:
         return True
 
-    # Allow small spelling differences in full movie titles.
-    # Avoid matching very short names by accident.
-    if len(compact_a) >= 5 and len(compact_b) >= 5:
-        similarity = difflib.SequenceMatcher(
-            None,
-            compact_a,
-            compact_b
-        ).ratio()
-
-        if similarity >= 0.86:
-            return True
-
-        sorted_compact_a = "".join(sorted(compact_a))
-        sorted_compact_b = "".join(sorted(compact_b))
-
-        sorted_similarity = difflib.SequenceMatcher(
-            None,
-            sorted_compact_a,
-            sorted_compact_b
-        ).ratio()
-
-        if sorted_similarity >= 0.90:
-            return True
-
+    # No fuzzy matching: prevents unrelated movie titles matching.
     return False
 
 
@@ -551,7 +531,7 @@ def get_all_users():
                     "select": "user_id",
                     "limit": str(page_size),
                     "offset": str(offset),
-                    "order": "created_at.asc"
+                    "order": "user_id.asc"
                 },
                 timeout=30
             )
@@ -580,11 +560,12 @@ def get_all_users():
 def handle_admin_command(message):
     user_id = message.get("from", {}).get("id")
     text = message.get("text", "").strip()
+    command = text.split()[0].split("@")[0] if text else ""
 
     if user_id != ADMIN_ID or not text:
         return False
 
-    if text.split()[0].split("@")[0] == "/users":
+    if command == "/users":
         users = get_all_users()
 
         if users is None:
@@ -597,7 +578,27 @@ def handle_admin_command(message):
 
         return True
 
-    if text.startswith("/broadcast"):
+    if command == "/stats":
+        users = get_all_users()
+        movies = get_movies()
+
+        if users is None:
+            send_admin("❌ Users Database ಓದಲು ಆಗಲಿಲ್ಲ.")
+            return True
+
+        if movies is None:
+            send_admin("❌ Movie Database ಓದಲು ಆಗಲಿಲ್ಲ.")
+            return True
+
+        send_admin(
+            "📊 BOT STATISTICS\n\n"
+            f"👥 ಒಟ್ಟು Users: {len(users)}\n"
+            f"🎬 ಒಟ್ಟು Movie Files: {len(movies)}"
+        )
+
+        return True
+
+    if command == "/broadcast":
         parts = text.split(maxsplit=1)
 
         if len(parts) < 2 or not parts[1].strip():
@@ -1896,7 +1897,9 @@ def webhook():
 
         if user_id == ADMIN_ID and chat_type == "private":
             try:
-                if text.startswith("/users") or text.startswith("/broadcast"):
+                command = text.split()[0].split("@")[0] if text else ""
+
+                if command in ("/users", "/stats", "/broadcast"):
                     handle_admin_command(message)
                     return jsonify({"ok": True})
 
