@@ -1754,13 +1754,11 @@ def handle_start(message):
     join_message = telegram("sendMessage", {
         "chat_id": chat_id,
         "text": (
-            "🎬 MOVIE FILE REQUEST\n\n"
-            "👇 Click the button below and send Join Request.\n"
-            "Your movie file will arrive immediately after your request.\n\n"
-            "━━━━━━━━━━━━━━━━━━\n\n"
-            "👇 ಕೆಳಗಿನ ಬಟನ್ ಕ್ಲಿಕ್ ಮಾಡಿ Join Request ಕಳುಹಿಸಿ.\n"
-            "Request ಬಂದ ತಕ್ಷಣ ನಿಮ್ಮ Movie ಫೈಲ್ ಬರುತ್ತದೆ.\n\n"
-            "⏳ ಈ Request ಮೆಸೇಜ್ 5 ನಿಮಿಷಗಳ ನಂತರ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ."
+            "🎬 MOVIE FILE + Link REQUEST\n\n"
+            "Request Join Wait 10 Sec👇.\n"
+            "➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️\n\n"
+            "ರಿಕ್ವೆಸ್ಟ್ ಜಾಯಿನ್ wait 10 ಸೆಕೆಂಡ್👇.\n"
+        
         ),
         "reply_markup": {
             "inline_keyboard": [[
