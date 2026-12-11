@@ -1468,122 +1468,57 @@ def send_delivery_notice(user_id):
 
 
 # --------------------------------
-# SEND ALL MATCHING MOVIE FILES + PHOTO POSTS
+# SEND ONLY THE SELECTED MOVIE FILE + NOTICE
 # --------------------------------
 
 def deliver_movie_to_user(user_id, movie):
-    selected_name = movie_title_key(movie.get("movie_name", ""))
+    source_message_id = movie.get("source_message_id")
+    movie_name = movie.get("movie_name", "Movie")
+    file_type = movie.get("file_type", "")
 
-    if not selected_name:
-        print("DELIVERY FAILED: MOVIE NAME MISSING")
+    if not source_message_id:
+        print("DELIVERY FAILED: SOURCE MESSAGE ID MISSING:", movie)
         return False
 
-    all_movies = get_movies()
-
-    if all_movies is None:
-        send_admin("❌ Movie Database ಓದಲು ಆಗಲಿಲ್ಲ.")
-        return False
-
-    related_movies = []
-
-    for item in all_movies:
-        if movie_names_match(
-            movie.get("movie_name", ""),
-            item.get("movie_name", "")
-        ):
-            related_movies.append(item)
-
-    if not related_movies:
-        related_movies = [movie]
-
-    unique_movies = []
-    seen_source_ids = set()
-    seen_file_ids = set()
-
-    for item in related_movies:
-        source_id = str(item.get("source_message_id") or "")
-        file_id = str(item.get("file_id") or "")
-
-        if not source_id or source_id in seen_source_ids:
-            continue
-
-        if file_id and file_id in seen_file_ids:
-            continue
-
-        seen_source_ids.add(source_id)
-
-        if file_id:
-            seen_file_ids.add(file_id)
-
-        unique_movies.append(item)
-
-    related_movies = unique_movies
-
-    related_movies.sort(
-        key=lambda item: (
-            int(item.get("source_message_id") or 0),
-            int(item.get("id") or 0)
-        )
-    )
-
-    print(
-        "RELATED MOVIE POSTS:",
-        movie.get("movie_name"),
-        "TOTAL:",
-        len(related_movies),
-        [
-            (
-                item.get("movie_name"),
-                item.get("file_type"),
-                item.get("source_message_id")
-            )
-            for item in related_movies
-        ]
-    )
+    # Copy ONLY the exact source post selected by the user.
+    result = telegram("copyMessage", {
+        "chat_id": user_id,
+        "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
+        "message_id": source_message_id,
+        "caption": get_delivery_caption(),
+        "parse_mode": "HTML"
+    })
 
     success_count = 0
     failed_count = 0
 
-    for item in related_movies:
-        source_message_id = item.get("source_message_id")
-        movie_name = item.get("movie_name", "Movie")
-        file_type = item.get("file_type", "")
+    if result.get("ok"):
+        copied_message_id = result.get(
+            "result", {}
+        ).get("message_id")
 
-        if not source_message_id:
-            failed_count += 1
-            continue
+        if copied_message_id:
+            schedule_delete(user_id, copied_message_id)
 
-        result = telegram("copyMessage", {
-            "chat_id": user_id,
-            "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
-            "message_id": source_message_id,
-            "caption": get_delivery_caption(),
-            "parse_mode": "HTML"
-        })
+        success_count = 1
 
-        if result.get("ok"):
-            copied_message_id = result.get(
-                "result", {}
-            ).get("message_id")
+        print(
+            "SELECTED MOVIE POST SENT:",
+            movie_name,
+            file_type,
+            "USER:",
+            user_id
+        )
 
-            if copied_message_id:
-                schedule_delete(user_id, copied_message_id)
+    else:
+        failed_count = 1
 
-            success_count += 1
-
-            print(
-                "MOVIE POST SENT:",
-                movie_name,
-                file_type,
-                "USER:",
-                user_id
-            )
-
-        else:
-            failed_count += 1
-            print("MOVIE POST COPY FAILED:", movie_name, file_type, result)
-
-        time.sleep(0.3)
+        print(
+            "SELECTED MOVIE POST COPY FAILED:",
+            movie_name,
+            file_type,
+            result
+        )
 
     if success_count > 0:
         send_delivery_notice(user_id)
@@ -1596,11 +1531,10 @@ def deliver_movie_to_user(user_id, movie):
 
     if failed_count > 0:
         send_admin(
-            "⚠️ ಕೆಲವು Movie ಫೈಲ್/ಪೋಸ್ಟ್‌ಗಳು ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
-            f"Movie: {movie.get('movie_name')}\n"
+            "⚠️ Movie ಫೈಲ್ ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
+            f"Movie: {movie_name}\n"
             f"User ID: {user_id}\n"
-            f"ಯಶಸ್ವಿ: {success_count}\n"
-            f"ವಿಫಲ: {failed_count}"
+            f"Error: {result}"
         )
 
     return success_count > 0
