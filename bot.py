@@ -1285,7 +1285,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
     )
 
     keyboard.append([{
-        "text": "📤 SHARE MOVIES",
+        "text": "🔵 SHARE MOVIES",
         "url": share_url
     }])
 
@@ -1485,7 +1485,7 @@ def get_delivery_caption():
         "<b>Join your channel 👇</b>\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n\n"
-        "<b>All the ❤️👇❤️</b>\n"
+        "<b>Miss Channel Backup  Join 🤗</b>\n"
         "https://t.me/+tL9TDpLtOk5mZjhl\n"
         "https://t.me/+tL9TDpLtOk5mZjhl"
     )
