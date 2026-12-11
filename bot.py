@@ -340,6 +340,7 @@ def remove_movie_details(name):
         r"hdrip|brrip|bdrip|webrip|web\s*dl|bluray|"
         r"hdtv|dvdrip|hdr|hevc|x264|x265|h264|h265|"
         r"aac|ddp|dts|proper|repack|uncut|"
+        r"predvd|pre\s*dvd|dvd|"
         r"amzn|nf|sunxt|zee5|hotstar|"
         r"kannada|english|hindi|tamil|telugu|malayalam|"
         r"ಕನ್ನಡ|ಇಂಗ್ಲಿಷ್|ಹಿಂದಿ|ತಮಿಳು|ತೆಲುಗು|ಮಲಯಾಳಂ|"
