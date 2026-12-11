@@ -106,6 +106,33 @@ def send_admin(text):
 
 
 # --------------------------------
+# BOT COMMAND MENU
+# --------------------------------
+
+def setup_bot_commands():
+    commands = [
+        {
+            "command": "start",
+            "description": "🎬 Movie Bot ಪ್ರಾರಂಭಿಸಿ"
+        },
+        {
+            "command": "users",
+            "description": "👥 ಒಟ್ಟು Bot Users (Admin)"
+        },
+        {
+            "command": "broadcast",
+            "description": "📢 ಎಲ್ಲ Users ಗೆ Message (Admin)"
+        }
+    ]
+
+    result = telegram("setMyCommands", {
+        "commands": commands
+    })
+
+    print("BOT COMMAND MENU SETUP:", result)
+
+
+# --------------------------------
 # AUTO DELETE
 # --------------------------------
 
@@ -228,11 +255,8 @@ def clean_name(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    name = re.sub(
-        r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
-        " ",
-        name
-    )
+    # Remove @usernames and attached symbols/noise.
+    name = re.sub(r"@[^\s]+", " ", name)
 
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
@@ -300,11 +324,8 @@ def remove_movie_details(name):
     name = unicodedata.normalize("NFKC", str(name or "")).strip()
     name = name.split("\n", 1)[0].strip()
 
-    name = re.sub(
-        r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}",
-        " ",
-        name
-    )
+    # Remove @usernames and attached symbols/noise.
+    name = re.sub(r"@[^\s]+", " ", name)
 
     name = re.sub(
         r"\.(mkv|mp4|avi|mov|wmv|webm|m4v)$",
@@ -349,6 +370,13 @@ def remove_movie_details(name):
     )
 
     name = re.sub(r"\b(?:19|20)\d{2}\b", " ", name)
+
+    # Remove symbols and emoji between letters without splitting words.
+    name = re.sub(
+        r"(?<=[A-Za-z0-9\u0C80-\u0CFF])[^\w\u0C80-\u0CFF]+(?=[A-Za-z0-9\u0C80-\u0CFF])",
+        "",
+        name
+    )
 
     cleaned = []
 
@@ -591,7 +619,7 @@ def handle_admin_command(message):
 
         return True
 
-    if text.startswith("/broadcast"):
+    if text.split()[0].split("@")[0] == "/broadcast":
         parts = text.split(maxsplit=1)
 
         if len(parts) < 2 or not parts[1].strip():
@@ -1025,7 +1053,6 @@ def get_file_size_bytes(movie):
         file_id = movie.get("file_id")
         file_name = movie.get("movie_name", "")
 
-        # First use the size stored in Supabase.
         stored_size = movie.get("file_size")
 
         if stored_size is not None:
@@ -1055,7 +1082,6 @@ def get_file_size_bytes(movie):
     if file_id and file_id in FILE_SIZE_CACHE:
         return FILE_SIZE_CACHE[file_id]
 
-    # Fallback to Telegram getFile.
     if file_id:
         try:
             response = requests.get(
@@ -1087,7 +1113,6 @@ def get_file_size_bytes(movie):
         except Exception as error:
             print("FILE SIZE LOOKUP ERROR:", error)
 
-    # Last fallback: extract size from filename if present.
     match = re.search(
         r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b",
         file_name,
@@ -1444,33 +1469,42 @@ def index_movie_file(message):
 
 
 # --------------------------------
-# SEND FILE + NOTICE
+# MOVIE LINK CAPTION
+# --------------------------------
+
+MOVIE_LINK_CAPTION = (
+    "@Movies_file_group\n"
+    "@Movies_file_group\n\n"
+    " Join your channel 👇\n"
+    "https://t.me/+pgMJVLBSOC4wYmJl\n"
+    "https://t.me/+pgMJVLBSOC4wYmJl\n\n"
+    "All the ❤️👇❤️\n"
+    "https://t.me/+tL9TDpLtOk5mZjhl\n"
+    "https://t.me/+tL9TDpLtOk5mZjhl"
+)
+
+
+# --------------------------------
+# SEPARATE 5-MINUTE DELETE NOTICE
 # --------------------------------
 
 def send_delivery_notice(user_id):
-    notice = (
-        "⚡📥 <b>Please forward the file as soon as possible!</b>\n\n"
-        "⏳ The file will be automatically deleted after 5 minutes.\n\n"
-        "🔄 If you need the file again, click the button in the channel.\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "⚡📥 <b>ಫೈಲ್ ಬೇಗನೆ ಫಾರ್ವರ್ಡ್ ಮಾಡಿಕೊಳ್ಳಿ!</b>\n\n"
-        "⏳ 5 ನಿಮಿಷಗಳ ನಂತರ ಫೈಲ್ ಆಟೋಮ್ಯಾಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
-        "🔄 ಮತ್ತೆ ಫೈಲ್ ಬೇಕಾದರೆ ಚಾನೆಲ್‌ನಲ್ಲಿ ಕ್ಲಿಕ್ ಮಾಡಿ.\n\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "❤️ Enjoy Watching! 🎬"
+    message_text = (
+        "⏳ ಈ Movie ಫೈಲ್ ಮತ್ತು ಈ ಮೆಸೇಜ್ "
+        "5 ನಿಮಿಷಗಳ ನಂತರ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ."
     )
 
     result = telegram("sendMessage", {
         "chat_id": user_id,
-        "text": notice,
-        "parse_mode": "HTML"
+        "text": message_text
     })
 
     schedule_delete_result(result, user_id)
+    return result
 
 
 # --------------------------------
-# SEND ALL MATCHING MOVIE FILES + PHOTO POSTS
+# SEND ACTUAL MOVIE FILE WITH CAPTION
 # --------------------------------
 
 def deliver_movie_to_user(user_id, movie):
@@ -1496,114 +1530,100 @@ def deliver_movie_to_user(user_id, movie):
             related_movies.append(item)
 
     if not related_movies:
-        related_movies = [movie]
-
-    unique_movies = []
-    seen_source_ids = set()
-    seen_file_ids = set()
-
-    for item in related_movies:
-        source_id = str(item.get("source_message_id") or "")
-        file_id = str(item.get("file_id") or "")
-
-        if not source_id or source_id in seen_source_ids:
-            continue
-
-        if file_id and file_id in seen_file_ids:
-            continue
-
-        seen_source_ids.add(source_id)
-
-        if file_id:
-            seen_file_ids.add(file_id)
-
-        unique_movies.append(item)
-
-    related_movies = unique_movies
-
-    related_movies.sort(
-        key=lambda item: (
-            int(item.get("source_message_id") or 0),
-            int(item.get("id") or 0)
-        )
-    )
+        print("NO RELATED MOVIE RECORD FOUND:", movie.get("movie_name"))
+        return False
 
     print(
-        "RELATED MOVIE POSTS:",
+        "RELATED MOVIE MATCHES:",
         movie.get("movie_name"),
         "TOTAL:",
         len(related_movies),
-        [
-            (
-                item.get("movie_name"),
-                item.get("file_type"),
-                item.get("source_message_id")
-            )
-            for item in related_movies
-        ]
+        [item.get("movie_name") for item in related_movies]
     )
 
-    success_count = 0
-    failed_count = 0
+    source_message_id = movie.get("source_message_id")
+    file_id = movie.get("file_id")
+    file_type = str(movie.get("file_type", "")).lower()
 
-    for item in related_movies:
-        source_message_id = item.get("source_message_id")
-        movie_name = item.get("movie_name", "Movie")
-        file_type = item.get("file_type", "")
+    media_result = None
 
-        if not source_message_id:
-            failed_count += 1
-            continue
-
-        result = telegram("copyMessage", {
+    # First copy the original movie channel message.
+    # This avoids downloading and uploading the movie again.
+    if source_message_id:
+        media_result = telegram("copyMessage", {
             "chat_id": user_id,
             "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
-            "message_id": source_message_id
+            "message_id": int(source_message_id),
+            "caption": MOVIE_LINK_CAPTION
         })
 
-        if result.get("ok"):
-            copied_message_id = result.get(
-                "result", {}
-            ).get("message_id")
+    # If copyMessage fails, use the stored Telegram file_id.
+    if not media_result or not media_result.get("ok"):
+        print("COPY MESSAGE FAILED. TRYING FILE ID:", media_result)
 
-            if copied_message_id:
-                schedule_delete(user_id, copied_message_id)
-
-            success_count += 1
-
-            print(
-                "MOVIE POST SENT:",
-                movie_name,
-                file_type,
-                "USER:",
-                user_id
+        if not file_id:
+            send_admin(
+                "❌ Movie File ID ಸಿಗಲಿಲ್ಲ.\n"
+                f"Movie: {movie.get('movie_name')}\n"
+                f"User ID: {user_id}"
             )
+            return False
+
+        if file_type == "video":
+            method = "sendVideo"
+            media_field = "video"
+
+        elif file_type == "photo":
+            method = "sendPhoto"
+            media_field = "photo"
 
         else:
-            failed_count += 1
-            print("MOVIE POST COPY FAILED:", movie_name, file_type, result)
+            method = "sendDocument"
+            media_field = "document"
 
-        time.sleep(0.3)
+        media_result = telegram(method, {
+            "chat_id": user_id,
+            media_field: file_id,
+            "caption": MOVIE_LINK_CAPTION
+        })
 
-    if success_count > 0:
-        send_delivery_notice(user_id)
+    if not media_result or not media_result.get("ok"):
+        print("MOVIE FILE DELIVERY FAILED:", media_result)
 
-    print(
-        "MOVIE DELIVERY COMPLETED:",
-        "SUCCESS:", success_count,
-        "FAILED:", failed_count
-    )
-
-    if failed_count > 0:
         send_admin(
-            "⚠️ ಕೆಲವು Movie ಫೈಲ್/ಪೋಸ್ಟ್‌ಗಳು ಕಳುಹಿಸಲಾಗಲಿಲ್ಲ.\n"
+            "❌ Movie ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
             f"Movie: {movie.get('movie_name')}\n"
             f"User ID: {user_id}\n"
-            f"ಯಶಸ್ವಿ: {success_count}\n"
-            f"ವಿಫಲ: {failed_count}"
+            f"Error: {media_result}"
+        )
+        return False
+
+    # Delete the movie message after five minutes.
+    schedule_delete_result(media_result, user_id)
+
+    print(
+        "MOVIE FILE SENT SUCCESSFULLY:",
+        movie.get("movie_name"),
+        "USER:",
+        user_id,
+        "DELETE AFTER:",
+        AUTO_DELETE_SECONDS
+    )
+
+    # Send and independently schedule the deletion notice.
+    notice_result = send_delivery_notice(user_id)
+
+    if not notice_result or not notice_result.get("ok"):
+        print("DELETE NOTICE SEND FAILED:", notice_result)
+
+        send_admin(
+            "⚠️ Movie ಫೈಲ್ ಕಳುಹಿಸಲಾಗಿದೆ, ಆದರೆ Delete Notice ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ.\n"
+            f"Movie: {movie.get('movie_name')}\n"
+            f"User ID: {user_id}\n"
+            f"Error: {notice_result}"
         )
 
-    return success_count > 0
+    return True
 
 
 # --------------------------------
@@ -1798,7 +1818,7 @@ def handle_join_request(join_request):
         delete_pending_download(user_id)
 
         send_admin(
-            "✅ Movie ಕಳುಹಿಸಲಾಗಿದೆ!\n"
+            "✅ Movie ಫೈಲ್ ಕಳುಹಿಸಲಾಗಿದೆ!\n"
             f"Movie: {movie['movie_name']}\n"
             f"User ID: {user_id}\n"
             "Join Request ಅನ್ನು Bot approve ಮಾಡಿಲ್ಲ."
@@ -1809,7 +1829,7 @@ def handle_join_request(join_request):
 
         send_admin(
             "⚠️ Join Request ಬಂದಿದೆ. User Request Status ಉಳಿಸಲಾಗಿದೆ.\n"
-            "ಫೈಲ್ ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.\n"
+            "Movie ಫೈಲ್ ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.\n"
             f"User ID: {user_id}\n"
             f"Movie: {movie.get('movie_name')}"
         )
@@ -1867,7 +1887,7 @@ def webhook():
 
         print("PRIVATE MESSAGE:", user_id, chat_type, text)
 
-        if text.startswith("/start"):
+        if text.split()[0].split("@")[0] == "/start" if text.strip() else False:
             try:
                 handle_start(message)
 
@@ -1885,7 +1905,7 @@ def webhook():
 
         if user_id == ADMIN_ID and chat_type == "private":
             try:
-                if text.startswith("/users") or text.startswith("/broadcast"):
+                if text.strip() and text.split()[0].split("@")[0] in ("/users", "/broadcast"):
                     handle_admin_command(message)
                     return jsonify({"ok": True})
 
@@ -1971,6 +1991,7 @@ def setup_webhook():
         print("WEBHOOK SETUP ERROR:", error)
 
 
+setup_bot_commands()
 setup_webhook()
 
 
