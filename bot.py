@@ -1429,11 +1429,9 @@ def index_movie_file(message):
 def get_delivery_caption():
     return (
         "@Movies_file_group\n"
-        "****\n"
         "@Movies_file_group\n\n"
         "<b>Join your channel 👇</b>\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n"
-        "****\n"
         "https://t.me/+pgMJVLBSOC4wYmJl\n\n"
         "<b>All the ❤️👇❤️</b>\n"
         "https://t.me/+tL9TDpLtOk5mZjhl\n"
