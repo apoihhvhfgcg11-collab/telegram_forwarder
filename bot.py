@@ -28,7 +28,6 @@ SOURCE_MOVIE_CHANNEL_ID = int(
     os.environ.get("SOURCE_MOVIE_CHANNEL_ID", "-1006026282209")
 )
 
-# SECOND PRIVATE MOVIE SOURCE CHANNEL
 SOURCE_MOVIE_CHANNEL_2_ID = int(
     os.environ.get("SOURCE_MOVIE_CHANNEL_2_ID", "0")
 )
@@ -438,7 +437,6 @@ def movie_names_match(name1, name2):
         re.search(r"[\u0C80-\u0CFF]", str(name2 or ""))
     )
 
-    # Kannada transliteration K / English C correction
     if has_kannada:
         if a.replace("k", "c") == b.replace("k", "c"):
             return True
@@ -762,7 +760,7 @@ def get_movie_by_id(movie_id):
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type,source_message_id,file_size,source_chat_id",
+                "select": "id,movie_name,file_id,file_type,source_message_id, file_size,source_chat_id",
                 "id": f"eq.{movie_id}",
                 "limit": "1"
             },
@@ -1215,7 +1213,6 @@ def extract_poster_metadata(caption):
 
 # --------------------------------
 # DOWNLOAD BUTTONS + SHARE BUTTON
-# Movie Name | Language | Year | File Size
 # --------------------------------
 
 def get_buttons(movies, poster_caption="", poster_movie_name=""):
@@ -1316,10 +1313,6 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             "text": button_text[:64],
             "url": deep_link
         }])
-
-    # --------------------------------
-    # SHARE MOVIES BUTTON - LAST BUTTON
-    # --------------------------------
 
     share_channel_link = "https://t.me/+P7zk8IVIVb9hYjZl"
 
@@ -1589,6 +1582,7 @@ def send_delivery_notice(user_id):
 
 # --------------------------------
 # SEND ALL MATCHING MOVIE FILES + PHOTO POSTS
+# ORIGINAL CAPTION AND LINKS PRESERVED
 # --------------------------------
 
 def deliver_movie_to_user(user_id, movie):
@@ -1682,12 +1676,13 @@ def deliver_movie_to_user(user_id, movie):
             failed_count += 1
             continue
 
+        # Copy original source post WITHOUT changing its caption.
+        # Original links, text and caption remain unchanged.
+
         result = telegram("copyMessage", {
             "chat_id": user_id,
             "from_chat_id": source_chat_id,
-            "message_id": source_message_id,
-            "caption": get_delivery_caption(),
-            "parse_mode": "HTML"
+            "message_id": source_message_id
         })
 
         if result.get("ok"):
@@ -1701,7 +1696,7 @@ def deliver_movie_to_user(user_id, movie):
             success_count += 1
 
             print(
-                "MOVIE POST SENT:",
+                "ORIGINAL MOVIE POST SENT:",
                 movie_name,
                 file_type,
                 "SOURCE CHAT:",
@@ -1819,7 +1814,6 @@ def handle_start(message):
             "Request Join Wait 10 Sec👇.\n"
             "➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️\n\n"
             "ರಿಕ್ವೆಸ್ಟ್ ಜಾಯಿನ್ wait 10 ಸೆಕೆಂಡ್👇.\n"
-        
         ),
         "reply_markup": {
             "inline_keyboard": [[
@@ -1902,7 +1896,6 @@ def handle_join_request(join_request):
     join_chat_id = pending.get("join_chat_id")
     join_message_id = pending.get("join_message_id")
 
-    # JOIN REQUEST ಬಂದ ತಕ್ಷಣ REQUEST BUTTON MESSAGE DELETE
     if join_chat_id and join_message_id:
         delete_telegram_message(join_chat_id, join_message_id)
 
