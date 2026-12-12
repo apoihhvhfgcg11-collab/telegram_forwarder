@@ -877,9 +877,11 @@ def find_movies(typed_name):
     if movies is None:
         return []
 
+    # TEXT-ONLY LINK POSTS MUST NOT CREATE DOWNLOAD BUTTONS
     matches = [
         movie for movie in movies
-        if names_match(typed_name, movie.get("movie_name", ""))
+        if movie.get("file_id")
+        and names_match(typed_name, movie.get("movie_name", ""))
     ]
 
     matches.sort(
@@ -1480,6 +1482,112 @@ def index_movie_file(message):
     video = message.get("video")
     photos = message.get("photo")
 
+    source_message_id = message.get("message_id")
+    source_chat_id = message.get("chat", {}).get("id")
+
+    # --------------------------------
+    # SECOND CHANNEL TEXT / LINK POSTS
+    # SAVE THEM UNDER THE PREVIOUS MOVIE
+    # --------------------------------
+
+    if (
+        str(source_chat_id) == str(SOURCE_MOVIE_CHANNEL_2_ID)
+        and not document
+        and not video
+        and not photos
+    ):
+        text_content = (
+            message.get("text")
+            or message.get("caption")
+            or ""
+        ).strip()
+
+        if not text_content:
+            print("SECOND CHANNEL TEXT POST EMPTY:", source_message_id)
+            return
+
+        all_movies = get_movies()
+
+        if all_movies is None:
+            print("SECOND CHANNEL LINK INDEX FAILED: DATABASE ERROR")
+            return
+
+        previous_movie = None
+
+        for item in all_movies:
+            item_chat_id = item.get("source_chat_id")
+
+            if item_chat_id is None:
+                item_chat_id = SOURCE_MOVIE_CHANNEL_ID
+
+            if str(item_chat_id) != str(SOURCE_MOVIE_CHANNEL_2_ID):
+                continue
+
+            if not item.get("file_id"):
+                continue
+
+            if item.get("file_type") not in ("document", "video", "photo"):
+                continue
+
+            try:
+                old_message_id = int(item.get("source_message_id") or 0)
+            except (TypeError, ValueError):
+                continue
+
+            try:
+                current_message_id = int(source_message_id or 0)
+            except (TypeError, ValueError):
+                continue
+
+            if old_message_id >= current_message_id:
+                continue
+
+            if (
+                previous_movie is None
+                or old_message_id > int(
+                    previous_movie.get("source_message_id") or 0
+                )
+            ):
+                previous_movie = item
+
+        if not previous_movie:
+            print(
+                "SECOND CHANNEL LINK SKIPPED: NO PREVIOUS MOVIE POST",
+                source_message_id
+            )
+            return
+
+        parent_movie_name = previous_movie.get("movie_name", "")
+
+        print("SECOND CHANNEL LINK POST FOUND")
+        print("LINK MESSAGE ID:", source_message_id)
+        print("PARENT MOVIE:", parent_movie_name)
+        print(
+            "PARENT MOVIE MESSAGE ID:",
+            previous_movie.get("source_message_id")
+        )
+
+        success = save_movie(
+            parent_movie_name,
+            "",
+            "text",
+            source_message_id,
+            None,
+            source_chat_id
+        )
+
+        print(
+            "SECOND CHANNEL LINK INDEX RESULT:",
+            parent_movie_name,
+            source_message_id,
+            success
+        )
+        return
+
+    # --------------------------------
+    # NORMAL MOVIE FILE / PHOTO INDEXING
+    # --------------------------------
+
     file_id = None
     file_type = None
     file_name = ""
@@ -1513,9 +1621,6 @@ def index_movie_file(message):
     if not movie_name:
         print("INDEX SKIPPED: MOVIE NAME MISSING")
         return
-
-    source_message_id = message.get("message_id")
-    source_chat_id = message.get("chat", {}).get("id")
 
     print("CLEAN MOVIE TITLE:", movie_name)
     print("SOURCE FILE SIZE:", file_size)
@@ -1604,14 +1709,50 @@ def deliver_movie_to_user(user_id, movie):
         send_admin("❌ Movie Database ಓದಲು ಆಗಲಿಲ್ಲ.")
         return False
 
+    selected_source_chat = movie.get("source_chat_id")
+
+    if selected_source_chat is None:
+        selected_source_chat = SOURCE_MOVIE_CHANNEL_ID
+
+    is_second_source_movie = (
+        str(selected_source_chat) == str(SOURCE_MOVIE_CHANNEL_2_ID)
+        and SOURCE_MOVIE_CHANNEL_2_ID != 0
+    )
+
     related_movies = []
 
     for item in all_movies:
-        if movie_names_match(
-            movie.get("movie_name", ""),
-            item.get("movie_name", "")
-        ):
+        item_source_chat = item.get("source_chat_id")
+
+        if item_source_chat is None:
+            item_source_chat = SOURCE_MOVIE_CHANNEL_ID
+
+        # SECOND SOURCE:
+        # ONLY THE SELECTED MOVIE'S POSTS FROM SECOND SOURCE
+        # INCLUDING ITS TEXT / LINK POSTS
+        if is_second_source_movie:
+            if str(item_source_chat) != str(SOURCE_MOVIE_CHANNEL_2_ID):
+                continue
+
+            if not movie_names_match(
+                movie.get("movie_name", ""),
+                item.get("movie_name", "")
+            ):
+                continue
+
             related_movies.append(item)
+
+        # FIRST SOURCE:
+        # KEEP THE EXISTING FILE DELIVERY BEHAVIOUR
+        else:
+            if not item.get("file_id"):
+                continue
+
+            if movie_names_match(
+                movie.get("movie_name", ""),
+                item.get("movie_name", "")
+            ):
+                related_movies.append(item)
 
     if not related_movies:
         related_movies = [movie]
@@ -1654,6 +1795,8 @@ def deliver_movie_to_user(user_id, movie):
     print(
         "RELATED MOVIE POSTS:",
         movie.get("movie_name"),
+        "SECOND SOURCE:",
+        is_second_source_movie,
         "TOTAL:",
         len(related_movies),
         [
@@ -1682,13 +1825,25 @@ def deliver_movie_to_user(user_id, movie):
             failed_count += 1
             continue
 
-        result = telegram("copyMessage", {
-            "chat_id": user_id,
-            "from_chat_id": source_chat_id,
-            "message_id": source_message_id,
-            "caption": get_delivery_caption(),
-            "parse_mode": "HTML"
-        })
+        # SECOND SOURCE TEXT / LINK POSTS:
+        # COPY ORIGINAL TEXT WITHOUT REPLACING IT WITH A FILE CAPTION
+        if is_second_source_movie and file_type == "text":
+            copy_payload = {
+                "chat_id": user_id,
+                "from_chat_id": source_chat_id,
+                "message_id": source_message_id
+            }
+
+        else:
+            copy_payload = {
+                "chat_id": user_id,
+                "from_chat_id": source_chat_id,
+                "message_id": source_message_id,
+                "caption": get_delivery_caption(),
+                "parse_mode": "HTML"
+            }
+
+        result = telegram("copyMessage", copy_payload)
 
         if result.get("ok"):
             copied_message_id = result.get(
