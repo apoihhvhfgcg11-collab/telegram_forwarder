@@ -1657,8 +1657,8 @@ def get_delivery_caption():
         "@Movies_file_group\n"
         "@Movies_file_group\n\n"
         "<b>Join your channel 👇</b>\n"
-        "https://t.me/+pgMJVLBSOC4wYmJl\n"
-        "https://t.me/+pgMJVLBSOC4wYmJl\n\n"
+        "https://t.me/+pgM​​JVLBSOC4wYmJl\n"
+        "https://t.me/+pgM​​JVLBSOC4wYmJl\n\n"
         "<b>Miss Channel Backup  Join 🤗</b>\n"
         "https://t.me/+tL9TDpLtOk5mZjhl\n"
         "https://t.me/+tL9TDpLtOk5mZjhl"
@@ -1825,14 +1825,23 @@ def deliver_movie_to_user(user_id, movie):
             failed_count += 1
             continue
 
-        # SECOND SOURCE TEXT / LINK POSTS:
-        # COPY ORIGINAL TEXT WITHOUT REPLACING IT WITH A FILE CAPTION
-        if is_second_source_movie and file_type == "text":
+        # --------------------------------
+        # SECOND SOURCE:
+        # COPY ORIGINAL POST WITH ORIGINAL CAPTION
+        # POSTER CAPTION LINKS WILL REMAIN UNCHANGED
+        # --------------------------------
+
+        if is_second_source_movie:
             copy_payload = {
                 "chat_id": user_id,
                 "from_chat_id": source_chat_id,
                 "message_id": source_message_id
             }
+
+        # --------------------------------
+        # FIRST SOURCE:
+        # KEEP EXISTING CAPTION BEHAVIOUR UNCHANGED
+        # --------------------------------
 
         else:
             copy_payload = {
