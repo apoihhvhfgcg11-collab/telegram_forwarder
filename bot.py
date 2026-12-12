@@ -1275,40 +1275,57 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
         suffix_parts.append(size_text)
 
         suffix = " | ".join(suffix_parts)
-        button_text = f"🎬 {display_title} | {suffix}"
 
-        if len(button_text) > 64:
-            fixed_suffix = f" | {suffix}"
-            available_title_length = (
-                64 - len("🎬 ") - len(fixed_suffix)
-            )
+        # --------------------------------
+        # SECOND SOURCE CHANNEL BUTTON
+        # --------------------------------
 
-            if available_title_length < 1:
-                suffix_parts = []
+        source_chat_id = movie.get("source_chat_id")
 
-                if year:
-                    suffix_parts.append(year)
+        if (
+            SOURCE_MOVIE_CHANNEL_2_ID != 0
+            and str(source_chat_id) == str(SOURCE_MOVIE_CHANNEL_2_ID)
+        ):
+            button_text = "ಲಿಂಕ್ ಡೌನ್ಲೋಡ್"
 
-                suffix_parts.append(size_text)
+        else:
+            # FIRST SOURCE CHANNEL BUTTON
+            # KEEP ORIGINAL BUTTON TEXT EXACTLY AS BEFORE
 
-                suffix = " | ".join(suffix_parts)
+            button_text = f"🎬 {display_title} | {suffix}"
+
+            if len(button_text) > 64:
                 fixed_suffix = f" | {suffix}"
-
                 available_title_length = (
                     64 - len("🎬 ") - len(fixed_suffix)
                 )
 
-            available_title_length = max(1, available_title_length)
+                if available_title_length < 1:
+                    suffix_parts = []
 
-            if len(display_title) > available_title_length:
-                if available_title_length > 3:
-                    display_title = (
-                        display_title[:available_title_length - 3] + "..."
+                    if year:
+                        suffix_parts.append(year)
+
+                    suffix_parts.append(size_text)
+
+                    suffix = " | ".join(suffix_parts)
+                    fixed_suffix = f" | {suffix}"
+
+                    available_title_length = (
+                        64 - len("🎬 ") - len(fixed_suffix)
                     )
-                else:
-                    display_title = display_title[:available_title_length]
 
-            button_text = f"🎬 {display_title} | {suffix}"
+                available_title_length = max(1, available_title_length)
+
+                if len(display_title) > available_title_length:
+                    if available_title_length > 3:
+                        display_title = (
+                            display_title[:available_title_length - 3] + "..."
+                        )
+                    else:
+                        display_title = display_title[:available_title_length]
+
+                button_text = f"🎬 {display_title} | {suffix}"
 
         deep_link = (
             f"https://t.me/{BOT_USERNAME}?start=movie_{movie_id}"
@@ -1983,7 +2000,7 @@ def handle_start(message):
             "Request Join Wait 10 Sec👇.\n"
             "➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️➖️\n\n"
             "ರಿಕ್ವೆಸ್ಟ್ ಜಾಯಿನ್ wait 10 ಸೆಕೆಂಡ್👇.\n"
-        
+
         ),
         "reply_markup": {
             "inline_keyboard": [[
