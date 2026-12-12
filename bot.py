@@ -28,6 +28,16 @@ SOURCE_MOVIE_CHANNEL_ID = int(
     os.environ.get("SOURCE_MOVIE_CHANNEL_ID", "-1006026282209")
 )
 
+# SECOND PRIVATE MOVIE SOURCE CHANNEL
+SOURCE_MOVIE_CHANNEL_2_ID = int(
+    os.environ.get("SOURCE_MOVIE_CHANNEL_2_ID", "0")
+)
+
+SOURCE_MOVIE_CHANNEL_IDS = [SOURCE_MOVIE_CHANNEL_ID]
+
+if SOURCE_MOVIE_CHANNEL_2_ID:
+    SOURCE_MOVIE_CHANNEL_IDS.append(SOURCE_MOVIE_CHANNEL_2_ID)
+
 MOVIE_CHANNEL_ID = int(os.environ["MOVIE_CHANNEL_ID"])
 POSTER_CHANNEL_ID = int(os.environ["POSTER_CHANNEL_ID"])
 ADMIN_ID = int(os.environ["ADMIN_ID"])
@@ -62,6 +72,8 @@ AUTO_DELETE_SECONDS = 300
 
 print("Bot starting...")
 print("Source Movie Channel ID:", SOURCE_MOVIE_CHANNEL_ID)
+print("Second Source Movie Channel ID:", SOURCE_MOVIE_CHANNEL_2_ID)
+print("All Source Movie Channel IDs:", SOURCE_MOVIE_CHANNEL_IDS)
 print("Join Request Channel ID:", MOVIE_CHANNEL_ID)
 print("Poster Channel ID:", POSTER_CHANNEL_ID)
 print("Supabase URL:", SUPABASE_URL)
@@ -709,7 +721,7 @@ def get_movies():
                     "Range": f"{offset}-{offset + page_size - 1}"
                 },
                 params={
-                    "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
+                    "select": "id,movie_name,file_id,file_type,source_message_id,file_size,source_chat_id",
                     "order": "id.asc"
                 },
                 timeout=30
@@ -750,7 +762,7 @@ def get_movie_by_id(movie_id):
             f"{SUPABASE_URL}/rest/v1/movie_files",
             headers=HEADERS,
             params={
-                "select": "id,movie_name,file_id,file_type,source_message_id,file_size",
+                "select": "id,movie_name,file_id,file_type,source_message_id,file_size,source_chat_id",
                 "id": f"eq.{movie_id}",
                 "limit": "1"
             },
@@ -773,7 +785,14 @@ def get_movie_by_id(movie_id):
 # SAVE EVERY SOURCE POST SEPARATELY
 # --------------------------------
 
-def save_movie(movie_name, file_id, file_type, source_message_id, file_size=None):
+def save_movie(
+    movie_name,
+    file_id,
+    file_type,
+    source_message_id,
+    file_size=None,
+    source_chat_id=None
+):
     movie_name = clean_name(movie_name)
 
     if not movie_name:
@@ -783,6 +802,9 @@ def save_movie(movie_name, file_id, file_type, source_message_id, file_size=None
         print("SAVE MOVIE FAILED: SOURCE MESSAGE ID MISSING")
         return False
 
+    if source_chat_id is None:
+        source_chat_id = SOURCE_MOVIE_CHANNEL_ID
+
     movies = get_movies()
 
     if movies is None:
@@ -791,7 +813,15 @@ def save_movie(movie_name, file_id, file_type, source_message_id, file_size=None
     existing = None
 
     for movie in movies:
-        if str(movie.get("source_message_id")) == str(source_message_id):
+        old_chat_id = movie.get("source_chat_id")
+
+        if old_chat_id is None:
+            old_chat_id = SOURCE_MOVIE_CHANNEL_ID
+
+        if (
+            str(old_chat_id) == str(source_chat_id)
+            and str(movie.get("source_message_id")) == str(source_message_id)
+        ):
             existing = movie
             break
 
@@ -800,7 +830,8 @@ def save_movie(movie_name, file_id, file_type, source_message_id, file_size=None
         "file_id": file_id,
         "file_type": file_type,
         "source_message_id": source_message_id,
-        "file_size": int(file_size) if file_size is not None else None
+        "file_size": int(file_size) if file_size is not None else None,
+        "source_chat_id": int(source_chat_id)
     }
 
     if existing:
@@ -1484,16 +1515,19 @@ def index_movie_file(message):
         return
 
     source_message_id = message.get("message_id")
+    source_chat_id = message.get("chat", {}).get("id")
 
     print("CLEAN MOVIE TITLE:", movie_name)
     print("SOURCE FILE SIZE:", file_size)
+    print("SOURCE CHAT ID:", source_chat_id)
 
     success = save_movie(
         movie_name,
         file_id,
         file_type,
         source_message_id,
-        file_size
+        file_size,
+        source_chat_id
     )
 
     print(
@@ -1501,6 +1535,8 @@ def index_movie_file(message):
         movie_name,
         file_type,
         source_message_id,
+        "SOURCE CHAT:",
+        source_chat_id,
         "FILE SIZE:",
         file_size,
         success
@@ -1586,15 +1622,20 @@ def deliver_movie_to_user(user_id, movie):
 
     for item in related_movies:
         source_id = str(item.get("source_message_id") or "")
+        source_chat_id = str(
+            item.get("source_chat_id") or SOURCE_MOVIE_CHANNEL_ID
+        )
         file_id = str(item.get("file_id") or "")
 
-        if not source_id or source_id in seen_source_ids:
+        source_key = (source_chat_id, source_id)
+
+        if not source_id or source_key in seen_source_ids:
             continue
 
         if file_id and file_id in seen_file_ids:
             continue
 
-        seen_source_ids.add(source_id)
+        seen_source_ids.add(source_key)
 
         if file_id:
             seen_file_ids.add(file_id)
@@ -1619,7 +1660,8 @@ def deliver_movie_to_user(user_id, movie):
             (
                 item.get("movie_name"),
                 item.get("file_type"),
-                item.get("source_message_id")
+                item.get("source_message_id"),
+                item.get("source_chat_id") or SOURCE_MOVIE_CHANNEL_ID
             )
             for item in related_movies
         ]
@@ -1630,6 +1672,9 @@ def deliver_movie_to_user(user_id, movie):
 
     for item in related_movies:
         source_message_id = item.get("source_message_id")
+        source_chat_id = (
+            item.get("source_chat_id") or SOURCE_MOVIE_CHANNEL_ID
+        )
         movie_name = item.get("movie_name", "Movie")
         file_type = item.get("file_type", "")
 
@@ -1639,7 +1684,7 @@ def deliver_movie_to_user(user_id, movie):
 
         result = telegram("copyMessage", {
             "chat_id": user_id,
-            "from_chat_id": SOURCE_MOVIE_CHANNEL_ID,
+            "from_chat_id": source_chat_id,
             "message_id": source_message_id,
             "caption": get_delivery_caption(),
             "parse_mode": "HTML"
@@ -1659,6 +1704,8 @@ def deliver_movie_to_user(user_id, movie):
                 "MOVIE POST SENT:",
                 movie_name,
                 file_type,
+                "SOURCE CHAT:",
+                source_chat_id,
                 "USER:",
                 user_id
             )
@@ -1991,7 +2038,9 @@ def webhook():
 
         print("CHANNEL POST RECEIVED:", source_id)
 
-        if str(source_id) == str(SOURCE_MOVIE_CHANNEL_ID):
+        if str(source_id) in [
+            str(channel_id) for channel_id in SOURCE_MOVIE_CHANNEL_IDS
+        ]:
             try:
                 index_movie_file(channel_post)
 
@@ -2067,4 +2116,4 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 10000))
-        )
+    )
