@@ -1286,7 +1286,7 @@ def get_buttons(movies, poster_caption="", poster_movie_name=""):
             SOURCE_MOVIE_CHANNEL_2_ID != 0
             and str(source_chat_id) == str(SOURCE_MOVIE_CHANNEL_2_ID)
         ):
-            button_text = "ಲಿಂಕ್ ಡೌನ್ಲೋಡ್"
+            button_text = "🟢⬇️Download"
 
         else:
             # FIRST SOURCE CHANNEL BUTTON
